@@ -1,0 +1,17 @@
+{
+  "id": "echo-audio-inspector",
+  "name": "音质核验",
+  "version": "1.0.0",
+  "description": "对本地音频做频谱核验：解码后自算 FFT，给出频谱图、分频段能量与实测带宽，并可对多个文件做同轴对比。只读，不下载、不取流。",
+  "author": "Leondanxi",
+  "icon": "icon.svg",
+  "main": "index.js",
+  "style": "style.css",
+  "capabilities": {
+    "localFiles": true,
+    "process": true
+  },
+  "requires": {
+    "echoMusicVersion": ">=2.3.2-beta.10"
+  }
+}

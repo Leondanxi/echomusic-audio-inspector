@@ -1,0 +1,62 @@
+# 开发笔记
+
+## 宿主文件接口的路径语义
+
+宿主对「字符串路径」的处理**读写不一致**，这是最容易踩的坑：
+
+| 接口 | 传字符串时 |
+|---|---|
+| `writeFile` / `deleteFile` | 相对**插件目录**解析，并做越界检查 |
+| `readFileBytes` / `readTextFile` / `listFiles` | 按**主进程 cwd** 解析（= 应用安装目录），读不到插件目录里的文件 |
+| `stat` / `mkdir` / `copyFile` / `openMedia` | 直接抛 `INVALID_ARGUMENT`，只接受 `{kind,directoryId,relativePath}` |
+
+封装集中在 `src/pluginfs.js`：插件目录内的**读**一律用绝对路径，**写/删**用相对路径，**stat** 用授权引用。
+
+## 目录与文件枚举
+
+`ctx.fs.listFiles({ directory, options })`：
+
+- `options` 支持 `recursive` / `maxDepth` / `limit` / `kinds`（`audio` / `image` / `video` / `other`）/ `extensions` / `includeHidden`
+- 返回 `{ files: [{ name, relativePath, file, size, modifiedAt, kind }], limitReached }`
+- 授权用 `requestDirectory({ access: "read", purpose, persist: true })`，本插件只要只读
+
+绝对路径由 `DirectoryRef.displayPath + relativePath` 拼出；不拼接裸路径传给宿主 API。
+
+## 核验流水线
+
+```
+path
+  → pcm.js: ffmpeg 解码整首 → 私有目录 pcm-analysis-<slot>.raw
+  → pcm.js: 等 -progress 出现 progress=end（不能靠文件大小猜，大文件会误判）
+  → pcm.js: 按 4MB 分块读回 → 流式 FFT（640 列 × 4096 点，汉宁窗）
+  → audioheader.js: 读文件头拿声明规格（FLAC STREAMINFO / WAV fmt）
+  → dsp.js: 分频段能量、有效带宽、高频落差、整段 RMS
+  → screening.js: 频带陡降 + 声明规格 → 筛查结论
+  → render.js: canvas 上色 → toDataURL
+  → analyzer.js: LRU 缓存（键 = 路径 + 源文件字节数），命中时连解码都跳过
+```
+
+**为什么不用 `showspectrumpic`**：`-hwaccels` 只作用于视频解码，音频滤镜全是 CPU 实现；
+它只能出图、拿不到中间数据，多文件就无法共用同一 dB 基准；且内部重复解码 + 上色 + PNG 编码更慢。
+
+**并行解码**：对比多个文件时各自写 `pcm-analysis-<slot>.raw`，`Promise.all` 同时启动；FFT 仍串行。
+
+**响度对齐**：按整段 RMS 差补偿 `refDb`，且只在 spec 的**浅拷贝**上操作，避免污染缓存。
+
+## 测试策略
+
+`harness.mjs` 模拟宿主，覆盖 31 项断言：
+
+- 假文件系统忠实实现上面的路径语义（读按绝对路径、`stat` 只收授权引用）
+- 假 ffmpeg 按参数写出合成 PCM（1k/4k/16k 正弦，4 秒）与 `progress=end`
+- jsdom + `@napi-rs/canvas` 真渲染页面与对话框（jsdom 没有 canvas 实现，需要替换 `document.createElement("canvas")`）
+- Vue 的 runtime-dom 在模块求值时捕获 `document`，必须在设置全局之后**动态导入**
+
+## 性能记录（同一台机器，94MB FLAC）
+
+| 做法 | 耗时 |
+|---|---|
+| ffmpeg 只解码 + 自算 FFT（前 120 秒） | 741 ms |
+| 同上，但分析整首（300 秒 / 55MB PCM） | 1035 ms |
+| 上述 + 缓冲停顿修复 + 4MB 分块 | 350–1000 ms（视磁盘缓存） |
+| 加缓存 / 并行解码 / 筛查 | 首次 560–800 ms；缓存命中 43–64 ms；两文件对比 959 ms |

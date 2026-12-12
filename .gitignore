@@ -1,0 +1,10 @@
+node_modules/
+dist-plugin/
+*.zip
+*.raw
+*.log
+.priv-*/
+.DS_Store
+Thumbs.db
+.chk.py
+.publish.py

@@ -1,0 +1,283 @@
+/**
+ * 核验核心：解码 → 流式 FFT → 分频段/筛查 → 渲染。
+ *
+ * 只接受**显式文件路径**。本插件不猜测音源、不取流，
+ * 在线流的核验仍由「下载管理」负责（取流发生在那里）。
+ *
+ * 宿主约束：
+ * - `process.launch` 的 stdio 固定 ignore，读不到 ffmpeg 输出 → 用 `-progress` 判断结束；
+ * - 单次读取上限 4MiB → PCM 按块流式读取；
+ * - 读接口按主进程 cwd 解析相对路径 → 读一律用绝对路径（见 pluginfs.js）。
+ */
+
+import { bandLevel, summarize } from "./dsp.js";
+import { decodeToPcm, privateTarget, spectrogramOf } from "./pcm.js";
+import { fileSize, readBytes, toBytes } from "./pluginfs.js";
+import { describeDeclared, parseAudioHeader } from "./audioheader.js";
+import { screenSpectrum } from "./screening.js";
+import { renderSpectrum } from "./render.js";
+import { formatBytes } from "./util.js";
+
+const FFT_SIZE = 4096;
+const COLUMNS = 640;
+/** 单曲安全上限（秒）：只为挡住异常文件 */
+const MAX_SECONDS = 900;
+const DECODE_TIMEOUT_MS = 300000;
+/** 缓存条数：每条含 640×2048 的 dB 表（约 5MB） */
+const CACHE_LIMIT = 4;
+const HEADER_BYTES = 8192;
+
+/** 分析频段：覆盖人耳可辨范围与 Hi-Res 边界 */
+const BANDS = [
+  { f: 1000, w: 640, label: "1k" },
+  { f: 2000, w: 1200, label: "2k" },
+  { f: 4000, w: 2400, label: "4k" },
+  { f: 8000, w: 4000, label: "8k" },
+  { f: 12000, w: 3000, label: "12k" },
+  { f: 14000, w: 3000, label: "14k" },
+  { f: 16000, w: 3000, label: "16k" },
+  { f: 18000, w: 3000, label: "18k" },
+  { f: 20000, w: 3000, label: "20k" },
+];
+
+export class Analyzer {
+  constructor({ ctx, ffmpeg, canvasFactory, maxSeconds, timeoutMs, columns } = {}) {
+    this.ctx = ctx;
+    this.ffmpeg = ffmpeg;
+    this.canvasFactory = canvasFactory || null;
+    this.columns = Number(columns) > 0 ? Number(columns) : COLUMNS;
+    this.maxSeconds = Number(maxSeconds) > 0 ? Number(maxSeconds) : MAX_SECONDS;
+    this.decodeTimeoutMs = Number(timeoutMs) > 0 ? Number(timeoutMs) : DECODE_TIMEOUT_MS;
+    this.running = false;
+    this.cache = new Map();
+  }
+
+  cacheGet(key) {
+    const hit = this.cache.get(key);
+    if (!hit) return null;
+    this.cache.delete(key); // 触达刷新 LRU 顺序
+    this.cache.set(key, hit);
+    return hit;
+  }
+
+  cachePut(key, value) {
+    this.cache.set(key, value);
+    while (this.cache.size > CACHE_LIMIT) {
+      this.cache.delete(this.cache.keys().next().value);
+    }
+  }
+
+  async decode(path, onProgress, expectedSeconds = 0, slot = 0) {
+    const { privateAbs } = await privateTarget(this.ctx, {
+      absolutePathOf: (dir, rel) => this.absoluteOf(dir, rel),
+    });
+    if (!privateAbs) throw new Error("无法解析私有目录路径");
+    return decodeToPcm({
+      ctx: this.ctx,
+      ffmpegPath: this.ffmpeg.relPath,
+      privateAbs,
+      inputPath: path,
+      expectedSeconds,
+      maxSeconds: this.maxSeconds,
+      timeoutMs: this.decodeTimeoutMs,
+      slot,
+      onProgress,
+    });
+  }
+
+  absoluteOf(dir, rel) {
+    const base = String(dir?.displayPath || "").replace(/[\\/]+$/, "");
+    if (!base) return "";
+    return rel ? `${base}\\${String(rel).replace(/\//g, "\\")}` : base;
+  }
+
+  async stream(pcm, onProgress) {
+    return spectrogramOf({
+      ctx: this.ctx,
+      pcm,
+      columns: this.columns,
+      fftSize: FFT_SIZE,
+      onProgress,
+    });
+  }
+
+  /** 读文件头拿声明规格 */
+  async header(path) {
+    const res = await readBytes(this.ctx, path, { maxBytes: HEADER_BYTES });
+    if (!res.ok) return null;
+    const bytes = toBytes(res.data);
+    return bytes ? parseAudioHeader(bytes) : null;
+  }
+
+  /** 解码 + 计算；命中缓存时连解码都跳过（键 = 路径 + 源文件字节数） */
+  async measure(file, onProgress) {
+    const size = await fileSize(this.ctx, file.path);
+    if (!size) throw new Error(`文件不可读：${file.label || file.path}`);
+    const key = `${file.path}|${size}`;
+    const hit = this.cacheGet(key);
+    if (hit) return { ...hit, cacheHit: true };
+
+    const pcm = await this.decode(file.path, onProgress, 0);
+    const spec = await this.stream(pcm, onProgress);
+    const declared = await this.header(file.path);
+    const entry = {
+      spec,
+      size,
+      summary: summarize(spec),
+      bands: BANDS.map((b) => ({ ...b, db: bandLevel(spec, b.f, b.w) })),
+      declared,
+      declaredText: describeDeclared(declared),
+      screening: screenSpectrum(spec, declared),
+    };
+    this.cachePut(key, entry);
+    return { ...entry, cacheHit: false };
+  }
+
+  /** 单文件核验：返回数据 + 图 */
+  async analyze(file, onProgress) {
+    if (this.running) throw new Error("上一个分析还没结束");
+    this.running = true;
+    try {
+      const data = await this.measure(file, onProgress);
+      const label = file.label || "本地文件";
+      const imageUrl = renderSpectrum(
+        [
+          {
+            spec: data.spec,
+            label,
+            sub: `${formatBytes(data.size)}${data.declaredText ? ` · ${data.declaredText}` : ""} · 带宽 ${(
+              data.summary.bandwidth / 1000
+            ).toFixed(1)}kHz`,
+          },
+        ],
+        {
+          title: "频谱",
+          subtitle: `0–${Math.round(Math.min(48000, data.spec.sampleRate / 2) / 1000)}kHz · ${Math.round(
+            data.spec.seconds,
+          )}s · 相对峰值 dB`,
+          canvasFactory: this.canvasFactory,
+        },
+      );
+      return {
+        file,
+        imageUrl,
+        bands: data.bands,
+        summary: data.summary,
+        declared: data.declared,
+        declaredText: data.declaredText,
+        screening: data.screening,
+        spectro: data.spec,
+        seconds: data.spec.seconds,
+        cacheHit: data.cacheHit,
+      };
+    } finally {
+      this.running = false;
+    }
+  }
+
+  /**
+   * 多文件对比：同一频率轴、同一 dB 基准，默认按整段 RMS 对齐响度。
+   * 解码并行（各自独立 PCM 槽位），FFT 串行（CPU 密集）。
+   */
+  async compare(files, onProgress, options = {}) {
+    if (this.running) throw new Error("上一个分析还没结束");
+    const list = (files || []).filter((f) => f && f.path);
+    if (list.length < 2) throw new Error("至少选择两个文件才能对比");
+    this.running = true;
+    try {
+      const missing = [];
+      const items = [];
+      for (const file of list.slice(0, 6)) {
+        const size = await fileSize(this.ctx, file.path);
+        if (!size) throw new Error(`文件不可读：${file.label || file.path}`);
+        const hit = this.cacheGet(`${file.path}|${size}`);
+        if (hit) items.push({ file, size, data: hit });
+        else {
+          missing.push({ file, size });
+          items.push({ file, size, data: null });
+        }
+      }
+
+      if (missing.length) {
+        onProgress?.(`解码 ${missing.length} 个文件…`);
+        const pcms = await Promise.all(
+          missing.map((m, i) => this.decode(m.file.path, null, 0, i)),
+        );
+        for (let i = 0; i < missing.length; i += 1) {
+          onProgress?.(`分析 ${i + 1}/${missing.length}：${missing[i].file.label || ""}`);
+          const spec = await this.stream(pcms[i], null);
+          const declared = await this.header(missing[i].file.path);
+          this.cachePut(`${missing[i].file.path}|${missing[i].size}`, {
+            spec,
+            size: missing[i].size,
+            summary: summarize(spec),
+            bands: BANDS.map((b) => ({ ...b, db: bandLevel(spec, b.f, b.w) })),
+            declared,
+            declaredText: describeDeclared(declared),
+            screening: screenSpectrum(spec, declared),
+          });
+          const slot = items.find((it) => it.file === missing[i].file);
+          if (slot) slot.data = this.cacheGet(`${missing[i].file.path}|${missing[i].size}`);
+        }
+      }
+
+      const ready = items.map((it) => it.data);
+      if (ready.some((d) => !d)) throw new Error("有文件未能完成分析");
+      const sharedPeak = Math.max(...ready.map((d) => d.spec.peak));
+      const maxRms = Math.max(...ready.map((d) => d.spec.rmsDb));
+      const align = options.alignLoudness !== false;
+
+      const panels = ready.map((data, i) => {
+        // 浅拷贝：applyReference 会改 refDb，不能污染缓存
+        const spec = { ...data.spec };
+        const shift = align ? Math.max(0, maxRms - spec.rmsDb) : 0;
+        spec.refDb = sharedPeak - shift;
+        const summaryAligned = summarize(spec);
+        const file = list[i];
+        return {
+          spec,
+          label: file.label || `文件 ${i + 1}`,
+          sub: `${formatBytes(data.size)}${data.declaredText ? ` · ${data.declaredText}` : ""} · 带宽 ${(
+            summaryAligned.bandwidth / 1000
+          ).toFixed(1)}kHz`,
+          summary: summaryAligned,
+          data,
+          file,
+          shift,
+        };
+      });
+
+      const imageUrl = renderSpectrum(panels, {
+        title: "多文件对比",
+        subtitle: align
+          ? "同一频率轴、同一 dB 基准；已按响度对齐（RMS 差已补偿）"
+          : "同一频率轴、同一 dB 基准；未做响度对齐",
+        panelHeight: 190,
+        canvasFactory: this.canvasFactory,
+        refDb: sharedPeak,
+      });
+
+      return {
+        imageUrl,
+        sharedPeak,
+        alignLoudness: align,
+        versions: panels.map((p) => ({
+          label: p.label,
+          path: p.file?.path || "",
+          bytes: p.data.size,
+          declaredText: p.data.declaredText,
+          screening: p.data.screening,
+          rmsDb: p.data.spec.rmsDb,
+          loudnessShift: p.shift,
+          bandwidth: p.summary.bandwidth,
+          tilt: p.summary.tilt,
+          bands: p.summary.bands,
+        })),
+      };
+    } finally {
+      this.running = false;
+    }
+  }
+}
+
+export { BANDS };

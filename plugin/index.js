@@ -1,0 +1,1489 @@
+// src/dsp.js
+function fft(re, im) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i += 1) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) {
+      const tr = re[i];
+      re[i] = re[j];
+      re[j] = tr;
+      const ti = im[i];
+      im[i] = im[j];
+      im[j] = ti;
+    }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const half = len >> 1;
+    const ang = -2 * Math.PI / len;
+    const wr = Math.cos(ang);
+    const wi = Math.sin(ang);
+    for (let i = 0; i < n; i += len) {
+      let cr = 1;
+      let ci = 0;
+      for (let k = 0; k < half; k += 1) {
+        const a = i + k;
+        const b = a + half;
+        const xr = re[b] * cr - im[b] * ci;
+        const xi = re[b] * ci + im[b] * cr;
+        const ur = re[a];
+        const ui = im[a];
+        re[a] = ur + xr;
+        im[a] = ui + xi;
+        re[b] = ur - xr;
+        im[b] = ui - xi;
+        const ncr = cr * wr - ci * wi;
+        ci = cr * wi + ci * wr;
+        cr = ncr;
+      }
+    }
+  }
+}
+function relDb(spec, index) {
+  const v = spec.db[index] - (Number.isFinite(spec.refDb) ? spec.refDb : spec.peak);
+  return v < spec.floorDb ? spec.floorDb : v;
+}
+function hann(n) {
+  const w = new Float32Array(n);
+  for (let i = 0; i < n; i += 1) w[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (n - 1));
+  return w;
+}
+function createSpectrogramAccumulator({ columns, fftSize, sampleRate, totalSamples, floorDb = -110 }) {
+  const cols = Math.max(8, columns);
+  const n = fftSize;
+  const bins = n >> 1;
+  const db = new Float32Array(cols * bins);
+  const win = hann(n);
+  const usable = Math.max(0, totalSamples);
+  const hop = usable > n ? Math.max(1, Math.floor((usable - n) / Math.max(1, cols - 1))) : 1;
+  const starts = new Float32Array(cols);
+  for (let c = 0; c < cols; c += 1) {
+    starts[c] = Math.min(Math.max(0, usable - n), c * hop);
+  }
+  let next = 0;
+  let peak = -Infinity;
+  let sumSquares = 0;
+  let sampleCount = 0;
+  const re = new Float32Array(n);
+  const im = new Float32Array(n);
+  let carry = new Float32Array(0);
+  let carryStart = 0;
+  const compute = (start, buf, bufStart) => {
+    const local = start - bufStart;
+    for (let i = 0; i < n; i += 1) {
+      const idx = local + i;
+      re[i] = idx >= 0 && idx < buf.length ? buf[idx] * win[i] : 0;
+      im[i] = 0;
+    }
+    fft(re, im);
+    const base = next * bins;
+    for (let k = 0; k < bins; k += 1) {
+      const v = 10 * Math.log10(re[k] * re[k] + im[k] * im[k] + 1e-30);
+      db[base + k] = v;
+      if (v > peak) peak = v;
+    }
+  };
+  return {
+    get processed() {
+      return next;
+    },
+    /** buf 覆盖绝对采样区间 [bufStart, bufStart + buf.length) */
+    push(buf, bufStart) {
+      for (let i = 0; i < buf.length; i += 1) sumSquares += buf[i] * buf[i];
+      sampleCount += buf.length;
+      let data = buf;
+      let base = bufStart;
+      if (carry.length) {
+        data = new Float32Array(carry.length + buf.length);
+        data.set(carry, 0);
+        data.set(buf, carry.length);
+        base = carryStart;
+      }
+      while (next < cols && starts[next] + n <= base + data.length) {
+        compute(starts[next], data, base);
+        next += 1;
+      }
+      const keepFrom = Math.max(base, base + data.length - (n - 1));
+      const keepTo = base + data.length;
+      if (keepTo > keepFrom) {
+        carry = data.slice(keepFrom - base, keepTo - base);
+        carryStart = keepFrom;
+      } else {
+        carry = new Float32Array(0);
+        carryStart = keepTo;
+      }
+    },
+    /** 收尾：剩余列用零补齐（音频比窗口短，或读取提前结束） */
+    finish() {
+      const empty = new Float32Array(0);
+      while (next < cols) {
+        compute(starts[next], empty, 0);
+        next += 1;
+      }
+      return {
+        columns: cols,
+        bins,
+        db,
+        sampleRate,
+        fftSize: n,
+        peak,
+        floorDb,
+        refDb: peak,
+        seconds: usable / sampleRate,
+        binHz: sampleRate / 2 / bins,
+        // 整段 RMS（dBFS）：0 = 满刻度
+        rmsDb: sampleCount ? 10 * Math.log10(sumSquares / sampleCount + 1e-20) : -Infinity
+      };
+    }
+  };
+}
+function bandLevel(spectro, centerHz, widthHz) {
+  const { db, bins, binHz } = spectro;
+  if (!bins) return null;
+  const lo = Math.max(0, Math.floor((centerHz - widthHz / 2) / binHz));
+  const hi = Math.min(bins - 1, Math.ceil((centerHz + widthHz / 2) / binHz));
+  if (hi < lo) return null;
+  let sum = 0;
+  let count = 0;
+  for (let c = 0; c < spectro.columns; c += 1) {
+    const base = c * bins;
+    for (let k = lo; k <= hi; k += 1) {
+      sum += Math.pow(10, relDb(spectro, base + k) / 10);
+      count += 1;
+    }
+  }
+  if (!count) return null;
+  return 10 * Math.log10(sum / count + 1e-30);
+}
+function bandwidthOf(spectro, dropDb = 50) {
+  const { db, bins, columns, binHz } = spectro;
+  if (!bins) return 0;
+  for (let k = bins - 1; k >= 0; k -= 1) {
+    let ok = false;
+    for (let c = 0; c < columns; c += 1) {
+      if (relDb(spectro, c * bins + k) > -dropDb) {
+        ok = true;
+        break;
+      }
+    }
+    if (ok) return Math.round(k * binHz);
+  }
+  return 0;
+}
+var COMPARE_BANDS = [
+  { f: 1e3, w: 640, label: "1k" },
+  { f: 4e3, w: 2400, label: "4k" },
+  { f: 8e3, w: 4e3, label: "8k" },
+  { f: 12e3, w: 3e3, label: "12k" },
+  { f: 16e3, w: 3e3, label: "16k" },
+  { f: 2e4, w: 3e3, label: "20k" },
+  { f: 3e4, w: 4e3, label: "30k" },
+  { f: 4e4, w: 4e3, label: "40k" }
+];
+function summarize(spectro) {
+  const bands = COMPARE_BANDS.map((b) => ({ ...b, db: bandLevel(spectro, b.f, b.w) }));
+  const mid = bands.filter((b) => b.f <= 4e3 && Number.isFinite(b.db)).map((b) => b.db);
+  const high = bands.filter((b) => b.f >= 16e3 && Number.isFinite(b.db)).map((b) => b.db);
+  const avg = (list) => list.length ? list.reduce((a, b) => a + b, 0) / list.length : null;
+  const tilt = mid.length && high.length ? avg(high) - avg(mid) : null;
+  return {
+    bands,
+    tilt,
+    bandwidth: bandwidthOf(spectro),
+    seconds: spectro.seconds,
+    sampleRate: spectro.sampleRate
+  };
+}
+function pcm16ToFloat(buf, out) {
+  const view = new DataView(buf.buffer ?? buf, buf.byteOffset ?? 0, buf.byteLength ?? buf.length);
+  const n = Math.floor(view.byteLength / 2);
+  const dst = out && out.length >= n ? out : new Float32Array(n);
+  for (let i = 0; i < n; i += 1) dst[i] = view.getInt16(i * 2, true) / 32768;
+  return dst.length === n ? dst : dst.subarray(0, n);
+}
+
+// src/pluginfs.js
+function pluginDirOf(ctx) {
+  const raw = String(ctx?.descriptor?.directory ?? "").trim();
+  return raw.replace(/[\\/]+$/, "");
+}
+function absInPlugin(ctx, relPath) {
+  const base = pluginDirOf(ctx);
+  const rel = String(relPath || "").replace(/^[\\/]+/, "");
+  if (!base) return rel;
+  const sep = base.includes("\\") ? "\\" : "/";
+  return rel ? `${base}${sep}${rel.replace(/\//g, sep)}` : base;
+}
+async function readBytes(ctx, target, options = {}) {
+  try {
+    const res = await ctx.fs.readFileBytes(target, options);
+    if (!res || res.ok === false) {
+      return { ok: false, reason: res?.error?.message || res?.error || "读取失败" };
+    }
+    return {
+      ok: true,
+      size: Number(res.size ?? 0),
+      data: res.data,
+      bytesRead: Number(res.bytesRead ?? 0),
+      truncated: Boolean(res.truncated)
+    };
+  } catch (error) {
+    return { ok: false, reason: error?.message || String(error) };
+  }
+}
+async function fileSize(ctx, target) {
+  if (target && typeof target === "object") {
+    try {
+      const stat = await ctx.fs.stat(target);
+      return Number(stat?.size ?? 0);
+    } catch {
+      return 0;
+    }
+  }
+  const res = await readBytes(ctx, target, { length: 1 });
+  return res.ok ? res.size : 0;
+}
+async function readText(ctx, absPath, options = {}) {
+  try {
+    const res = await ctx.fs.readTextFile(absPath, { maxBytes: 64 * 1024, ...options });
+    if (!res || res.ok === false) return "";
+    return String(res.content ?? "");
+  } catch {
+    return "";
+  }
+}
+async function probeExecutable(ctx, relPath) {
+  const abs = absInPlugin(ctx, relPath);
+  const res = await readBytes(ctx, abs, { length: 4 });
+  if (!res.ok) return { ok: false, abs, reason: res.reason || "文件不存在或无法读取" };
+  const size = res.size;
+  if (!size) return { ok: false, abs, reason: "文件为空" };
+  const head = toBytes(res.data);
+  if (head && head.length >= 2) {
+    const isPE = head[0] === 77 && head[1] === 90;
+    const isElf = head[0] === 127 && head[1] === 69 && head[2] === 76 && head[3] === 70;
+    if (!isPE && !isElf) {
+      return { ok: false, abs, size, reason: "文件头不是可执行格式，可能只是占位文件" };
+    }
+  }
+  return { ok: true, abs, size };
+}
+function toBytes(data) {
+  if (!data) return null;
+  if (data instanceof Uint8Array) return data;
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  if (Array.isArray(data)) return Uint8Array.from(data);
+  return null;
+}
+
+// src/pcm.js
+var PCM_RATE = 96e3;
+var CHUNK_SAMPLES = 2 * 1024 * 1024;
+var POLL_MS = 200;
+var STABLE_FALLBACK_MS = 3e3;
+var MIN_BYTES = 4096;
+function reporter(onProgress) {
+  let last = -1;
+  return (pct, text) => {
+    if (!onProgress) return;
+    if (text) {
+      onProgress(text);
+      return;
+    }
+    const v = Math.min(99, Math.max(0, Math.round(pct)));
+    if (v !== last && (last < 0 || v - last >= 5 || v >= 99)) {
+      last = v;
+      onProgress(`正在解码 ${v}%`);
+    }
+  };
+}
+async function decodeToPcm({
+  ctx,
+  ffmpegPath,
+  privateAbs,
+  inputPath,
+  expectedSeconds = 0,
+  maxSeconds,
+  timeoutMs,
+  slot = 0,
+  onProgress
+}) {
+  const rel = slot ? `pcm-analysis-${slot}.raw` : "pcm-analysis.raw";
+  const abs = `${privateAbs}/${rel}`;
+  const progRel = slot ? `pcm-progress-${slot}.txt` : "pcm-progress.txt";
+  const progAbs = absInPlugin(ctx, progRel);
+  const cap = Math.max(1, Math.round(maxSeconds));
+  const token = `EDM_RUN=${Date.now().toString(36)}`;
+  await Promise.resolve(
+    ctx.fs.writeFile(progRel, new TextEncoder().encode(`${token}
+`), { overwrite: true })
+  ).catch(() => {
+  });
+  const report = reporter(onProgress);
+  report(0, "正在解码音频…");
+  const args = [
+    "-y",
+    "-hide_banner",
+    "-v",
+    "error",
+    // 只有已知时长超过安全上限才截断；正常歌曲就是整首
+    ...expectedSeconds > cap ? ["-t", String(cap)] : [],
+    "-i",
+    inputPath,
+    "-ac",
+    "1",
+    "-ar",
+    String(PCM_RATE),
+    "-progress",
+    progRel,
+    "-nostats",
+    "-f",
+    "s16le",
+    abs
+  ];
+  let launched = false;
+  try {
+    const res = await ctx.process.launch({ executable: ffmpegPath, args });
+    launched = !(res && res.ok === false);
+    if (!launched) console.warn("[echo-download] 启动 ffmpeg 失败", res?.error);
+  } catch (error) {
+    console.warn("[echo-download] 启动 ffmpeg 失败", error?.message || error);
+  }
+  if (!launched) throw new Error("解码失败：无法启动 ffmpeg");
+  const expectedBytes = expectedSeconds > 0 ? Math.min(expectedSeconds, cap) * PCM_RATE * 2 : 0;
+  const started = Date.now();
+  let size = 0;
+  let done = false;
+  let stableSince = 0;
+  let lastSize = -1;
+  while (Date.now() - started < timeoutMs) {
+    size = await fileSize(ctx, abs);
+    const text = await readText(ctx, progAbs, { maxBytes: 64 * 1024 });
+    const fresh = text && !text.includes(token);
+    if (fresh && /progress=end/.test(text)) {
+      done = true;
+      break;
+    }
+    if (fresh) {
+      const times = [...text.matchAll(/out_time_us=(\d+)/g)];
+      if (times.length) {
+        const seconds = Number(times[times.length - 1][1]) / 1e6;
+        if (expectedSeconds > 0) report(seconds / Math.min(expectedSeconds, cap) * 100);
+        else if (seconds > 0) report(0, `正在解码 ${seconds.toFixed(0)} 秒…`);
+      }
+    } else if (size > 0) {
+      if (size === lastSize) {
+        if (!stableSince) stableSince = Date.now();
+        if (Date.now() - stableSince > STABLE_FALLBACK_MS) {
+          console.warn("[echo-download] 没有 progress 输出，按大小稳定判定解码结束");
+          done = true;
+          break;
+        }
+      } else {
+        lastSize = size;
+        stableSince = 0;
+      }
+      if (expectedBytes) report(size / expectedBytes * 100);
+    }
+    await new Promise((r) => setTimeout(r, POLL_MS));
+  }
+  if (!done) console.warn("[echo-download] 解码等待超时，按已有数据继续");
+  if (!size || size < MIN_BYTES) throw new Error("解码结果为空，可能是音源无法读取");
+  return { abs, size, sampleRate: PCM_RATE, samples: Math.floor(size / 2) };
+}
+async function spectrogramOf({ ctx, pcm, columns, fftSize, onProgress }) {
+  const accumulator = createSpectrogramAccumulator({
+    columns,
+    fftSize,
+    sampleRate: pcm.sampleRate,
+    totalSamples: pcm.samples
+  });
+  const chunkBytes = CHUNK_SAMPLES * 2;
+  let scratch = new Float32Array(CHUNK_SAMPLES);
+  let offset = 0;
+  let lastReport = 0;
+  while (offset < pcm.size) {
+    const length = Math.min(chunkBytes, pcm.size - offset);
+    const res = await readBytes(ctx, pcm.abs, { offset, length });
+    if (!res.ok) throw new Error(`读取 PCM 失败：${res.reason}`);
+    const bytes = toBytes(res.data);
+    if (!bytes || !bytes.length) break;
+    const even = bytes.length - bytes.length % 2;
+    scratch = pcm16ToFloat(bytes.subarray(0, even), scratch);
+    accumulator.push(scratch, Math.floor(offset / 2));
+    offset += even;
+    const pct = Math.round(offset / pcm.size * 100);
+    if (pct - lastReport >= 10) {
+      lastReport = pct;
+      onProgress?.(`正在计算频谱 ${Math.min(99, pct)}%`);
+    }
+  }
+  return accumulator.finish();
+}
+async function privateTarget(ctx, directories) {
+  const priv = await ctx.fs.getPrivateDirectory({ kind: "cache" });
+  return { privateAbs: directories.absolutePathOf(priv, "") };
+}
+
+// src/audioheader.js
+var asciiz = (bytes, offset, len) => String.fromCharCode(...bytes.subarray(offset, offset + len));
+function parseAudioHeader(bytes) {
+  if (!bytes || bytes.length < 32) return null;
+  const head = asciiz(bytes, 0, 4);
+  if (head === "fLaC") return parseFlac(bytes);
+  if (head === "RIFF" && asciiz(bytes, 8, 4) === "WAVE") return parseWav(bytes);
+  if (asciiz(bytes, 4, 4) === "ftyp") return { container: "m4a", sampleRate: 0, bitsPerSample: 0, channels: 0, totalSamples: 0 };
+  if (head.startsWith("ID3")) return { container: "mp3", sampleRate: 0, bitsPerSample: 0, channels: 0, totalSamples: 0 };
+  return null;
+}
+function parseFlac(bytes) {
+  if (bytes.length < 42) return null;
+  const b = bytes.subarray(18, 26);
+  const sampleRate = b[0] << 12 | b[1] << 4 | b[2] >> 4;
+  const channels = (b[2] >> 1 & 7) + 1;
+  const bitsPerSample = ((b[2] & 1) << 4 | b[3] >> 4) + 1;
+  const totalSamples = (b[3] & 15) * 2 ** 32 + (b[4] << 24 >>> 0) + (b[5] << 16) + (b[6] << 8) + b[7];
+  return { container: "flac", sampleRate, bitsPerSample, channels, totalSamples };
+}
+function parseWav(bytes) {
+  let offset = 12;
+  while (offset + 8 <= bytes.length) {
+    const id = asciiz(bytes, offset, 4);
+    const size = bytes[offset + 4] | bytes[offset + 5] << 8 | bytes[offset + 6] << 16 | bytes[offset + 7] << 24;
+    if (id === "fmt " && offset + 24 <= bytes.length) {
+      const p = offset + 8;
+      return {
+        container: "wav",
+        channels: bytes[p + 2] | bytes[p + 3] << 8,
+        sampleRate: bytes[p + 4] | bytes[p + 5] << 8 | bytes[p + 6] << 16 | bytes[p + 7] << 24,
+        bitsPerSample: bytes[p + 14] | bytes[p + 15] << 8,
+        totalSamples: 0
+      };
+    }
+    offset += 8 + size + size % 2;
+  }
+  return { container: "wav", sampleRate: 0, bitsPerSample: 0, channels: 0, totalSamples: 0 };
+}
+function describeDeclared(declared) {
+  if (!declared) return "";
+  const { sampleRate, bitsPerSample, channels } = declared;
+  if (!sampleRate) return declared.container ? `${declared.container}（未能读出规格）` : "";
+  const khz = sampleRate % 1e3 === 0 ? `${sampleRate / 1e3}` : `${(sampleRate / 1e3).toFixed(1)}`;
+  return `${khz} kHz · ${bitsPerSample || "?"} bit${channels ? ` · ${channels}ch` : ""}`;
+}
+
+// src/screening.js
+var STEP_HZ = 100;
+function profileOf(spec) {
+  const { db, bins, columns, binHz } = spec;
+  const pts = [];
+  for (let hz = 0; hz < binHz * bins; hz += STEP_HZ) {
+    const lo = Math.floor(hz / binHz);
+    const hi = Math.min(bins - 1, Math.ceil((hz + STEP_HZ) / binHz) - 1);
+    if (hi < lo) continue;
+    const perColumn = new Float32Array(columns);
+    for (let c = 0; c < columns; c += 1) {
+      let peak = -Infinity;
+      const base = c * bins;
+      for (let k = lo; k <= hi; k += 1) {
+        const v = db[base + k] - spec.refDb;
+        if (v > peak) peak = v;
+      }
+      perColumn[c] = peak;
+    }
+    perColumn.sort();
+    pts.push({ hz, db: perColumn[Math.floor(columns * 0.9)] });
+  }
+  return pts;
+}
+function median(pts, fromHz, toHz) {
+  const list = [];
+  for (const p of pts) if (p.hz >= fromHz && p.hz <= toHz) list.push(p.db);
+  if (!list.length) return -Infinity;
+  list.sort((a, b) => a - b);
+  return list[Math.floor(list.length / 2)];
+}
+function screenSpectrum(spec, declared = null) {
+  const pts = profileOf(spec);
+  const nyquist = spec.binHz * spec.bins;
+  const limit = Math.min(nyquist, 48e3);
+  let cutoffHz = 0;
+  let dropDb = 0;
+  for (let hz = 1e4; hz <= Math.min(24500, limit - 1e3); hz += STEP_HZ) {
+    const drop = median(pts, hz - 800, hz - 200) - median(pts, hz + 200, hz + 1e3);
+    if (drop > dropDb) {
+      dropDb = drop;
+      cutoffHz = hz;
+    }
+  }
+  const cliff = dropDb >= 20;
+  const declaredRate = Number(declared?.sampleRate || 0);
+  const highBand = median(pts, Math.max(24e3, limit * 0.5), limit);
+  let verdict = "inconclusive";
+  let note = "";
+  if (cliff && cutoffHz < 19500) {
+    verdict = "lossy";
+    note = `在 ${(cutoffHz / 1e3).toFixed(1)}kHz 出现 ${dropDb.toFixed(0)}dB 陡降，符合有损编码带宽。`;
+  } else if (cliff && declaredRate >= 88e3) {
+    verdict = "upsampled";
+    note = `声明 ${(declaredRate / 1e3).toFixed(1)}kHz，但 ${(cutoffHz / 1e3).toFixed(1)}kHz 以上断了——疑似上采样。`;
+  } else if (cliff) {
+    verdict = "expected";
+    note = declaredRate ? `在 ${(cutoffHz / 1e3).toFixed(1)}kHz 截止，与声明的 ${(declaredRate / 1e3).toFixed(1)}kHz 相符。` : `在 ${(cutoffHz / 1e3).toFixed(1)}kHz 截止，属 CD/48k 级带宽。`;
+  } else if (declaredRate >= 88e3) {
+    verdict = "clean";
+    note = "高频延伸到 Nyquist 附近，未见人工截止。";
+  } else if (declaredRate > 0) {
+    verdict = "expected";
+    note = "未见陡降，属自然滚降，与声明带宽不矛盾。";
+  } else if (highBand > -45) {
+    verdict = "clean";
+    note = "高频延伸自然，未见人工截止。";
+  } else {
+    verdict = "inconclusive";
+    note = "高频本就很少（安静录音或老母带常见），无法据此判断来源。";
+  }
+  return { verdict, cutoffHz: cliff ? cutoffHz : 0, dropDb: cliff ? dropDb : 0, note };
+}
+var VERDICT_LABEL = {
+  clean: "高频完整",
+  expected: "符合声明",
+  upsampled: "疑似上采样",
+  lossy: "疑似有损转码",
+  inconclusive: "无法判断"
+};
+var VERDICT_TONE = {
+  clean: "ok",
+  expected: "ok",
+  upsampled: "danger",
+  lossy: "danger",
+  inconclusive: "mute"
+};
+
+// src/render.js
+function defaultCanvasFactory() {
+  if (typeof document === "undefined") return null;
+  return (w, h2) => {
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h2;
+    return c;
+  };
+}
+var STOPS = [
+  [0, 10, 8, 28],
+  [0.18, 46, 12, 78],
+  [0.36, 96, 22, 104],
+  [0.54, 158, 42, 92],
+  [0.7, 214, 88, 56],
+  [0.84, 246, 150, 40],
+  [0.94, 252, 216, 120],
+  [1, 255, 252, 232]
+];
+var LUT = (() => {
+  const size = 256;
+  const table = new Uint8Array(size * 3);
+  for (let i = 0; i < size; i += 1) {
+    const t = i / (size - 1);
+    let a = STOPS[0];
+    let b = STOPS[STOPS.length - 1];
+    for (let s = 0; s < STOPS.length - 1; s += 1) {
+      if (t >= STOPS[s][0] && t <= STOPS[s + 1][0]) {
+        a = STOPS[s];
+        b = STOPS[s + 1];
+        break;
+      }
+    }
+    const span = b[0] - a[0] || 1;
+    const k = (t - a[0]) / span;
+    table[i * 3] = Math.round(a[1] + (b[1] - a[1]) * k);
+    table[i * 3 + 1] = Math.round(a[2] + (b[2] - a[2]) * k);
+    table[i * 3 + 2] = Math.round(a[3] + (b[3] - a[3]) * k);
+  }
+  return table;
+})();
+function colorAt(t) {
+  const i = Math.max(0, Math.min(255, Math.round(t * 255)));
+  return [LUT[i * 3], LUT[i * 3 + 1], LUT[i * 3 + 2]];
+}
+function rasterize(spec, w, h2, refDb, freqMax) {
+  const out = new Uint8ClampedArray(w * h2 * 4);
+  if (!spec?.bins || !spec?.columns) return out;
+  const floor = spec.floorDb;
+  const span = -floor || 1;
+  for (let py = 0; py < h2; py += 1) {
+    const freq = (1 - (py + 0.5) / h2) * freqMax;
+    let bin = Math.round(freq / spec.binHz);
+    if (bin < 0) bin = 0;
+    if (bin >= spec.bins) bin = spec.bins - 1;
+    for (let px = 0; px < w; px += 1) {
+      const col = Math.min(spec.columns - 1, Math.floor(px / w * spec.columns));
+      const db = spec.db[col * spec.bins + bin] - refDb;
+      let t = (db - floor) / span;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const [r, g, b] = colorAt(t);
+      const o = (py * w + px) * 4;
+      out[o] = r;
+      out[o + 1] = g;
+      out[o + 2] = b;
+      out[o + 3] = 255;
+    }
+  }
+  return out;
+}
+function paintPanel(ctx, spec, x, y, w, h2, refDb, freqMax) {
+  if (!spec?.bins || !spec?.columns) return;
+  const img = ctx.createImageData(w, h2);
+  img.data.set(rasterize(spec, w, h2, refDb, freqMax));
+  ctx.putImageData(img, x, y);
+}
+function drawGrid(ctx, x, y, w, h2, freqMax, seconds) {
+  const marks = [0, 5e3, 1e4, 15e3, 2e4, 24e3, 3e4, 4e4, 48e3].filter(
+    (f) => f <= freqMax * 1.0001
+  );
+  ctx.save();
+  ctx.font = "10px ui-monospace, monospace";
+  ctx.textBaseline = "middle";
+  for (const f of marks) {
+    const py = y + h2 - f / freqMax * h2;
+    ctx.strokeStyle = f === 22050 || f === 24e3 ? "rgba(255,255,255,0.34)" : "rgba(255,255,255,0.13)";
+    ctx.beginPath();
+    ctx.moveTo(x, py + 0.5);
+    ctx.lineTo(x + w, py + 0.5);
+    ctx.stroke();
+    ctx.fillStyle = "rgba(255,255,255,0.55)";
+    ctx.fillText(f >= 1e3 ? `${(f / 1e3).toFixed(f % 1e3 ? 1 : 0)}k` : "0", x + w + 6, py);
+  }
+  const tMarks = 4;
+  for (let i = 0; i <= tMarks; i += 1) {
+    const px = x + w * i / tMarks;
+    ctx.strokeStyle = "rgba(255,255,255,0.10)";
+    ctx.beginPath();
+    ctx.moveTo(px + 0.5, y);
+    ctx.lineTo(px + 0.5, y + h2);
+    ctx.stroke();
+    if (i < tMarks) {
+      ctx.fillStyle = "rgba(255,255,255,0.42)";
+      ctx.fillText(`${Math.round(seconds * i / tMarks)}s`, px + 4, y + h2 + 10);
+    }
+  }
+  ctx.restore();
+}
+function renderSpectrum(panels, options = {}) {
+  const factory = options.canvasFactory || defaultCanvasFactory();
+  if (!factory) return "";
+  const list = (panels || []).filter((p) => p?.spec?.bins);
+  if (!list.length) return "";
+  const width = options.width ?? 1e3;
+  const marginLeft = 10;
+  const marginRight = 56;
+  const plotWidth = width - marginLeft - marginRight;
+  const headerHeight = options.headerHeight ?? 72;
+  const panelHeight = options.panelHeight ?? (list.length > 1 ? 190 : 400);
+  const gap = 34;
+  const legendHeight = 30;
+  const totalHeight = headerHeight + list.length * panelHeight + (list.length - 1) * gap + gap + legendHeight;
+  const canvas = factory(width, totalHeight);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#0b0b12";
+  ctx.fillRect(0, 0, width, totalHeight);
+  const freqMax = options.freqMax ?? Math.min(48e3, list[0].spec.sampleRate / 2);
+  const refDb = Number.isFinite(options.refDb) ? options.refDb : Math.max(...list.map((p) => p.spec.peak));
+  ctx.textBaseline = "alphabetic";
+  ctx.fillStyle = "rgba(255,255,255,0.88)";
+  ctx.font = "14px system-ui, sans-serif";
+  ctx.fillText(options.title || "频谱", marginLeft, 24);
+  ctx.font = "11px ui-monospace, monospace";
+  ctx.fillStyle = "rgba(255,255,255,0.5)";
+  ctx.fillText(options.subtitle || `0–${(freqMax / 1e3).toFixed(0)}kHz · 相对峰值 dB`, marginLeft, 46);
+  list.forEach((panel, index) => {
+    const y = headerHeight + index * (panelHeight + gap);
+    ctx.font = "12px system-ui, sans-serif";
+    ctx.fillStyle = "rgba(255,255,255,0.85)";
+    const label = panel.label || `#${index + 1}`;
+    ctx.fillText(label, marginLeft, y - 12);
+    if (panel.sub) {
+      const labelWidth = ctx.measureText(label).width;
+      ctx.font = "10px ui-monospace, monospace";
+      ctx.fillStyle = "rgba(255,255,255,0.45)";
+      ctx.fillText(panel.sub, marginLeft + labelWidth + 12, y - 12);
+    }
+    paintPanel(ctx, panel.spec, marginLeft, y, plotWidth, panelHeight, refDb, freqMax);
+    drawGrid(ctx, marginLeft, y, plotWidth, panelHeight, freqMax, panel.spec.seconds);
+  });
+  const legendY = totalHeight - legendHeight + 6;
+  const legendW = 180;
+  for (let i = 0; i < legendW; i += 1) {
+    const t = i / (legendW - 1);
+    const [r, g, b] = colorAt(t);
+    ctx.fillStyle = `rgb(${r},${g},${b})`;
+    ctx.fillRect(marginLeft + i, legendY, 1, 8);
+  }
+  ctx.fillStyle = "rgba(255,255,255,0.45)";
+  ctx.font = "10px ui-monospace, monospace";
+  const floor = list[0].spec.floorDb;
+  ctx.fillText(`${floor} dB`, marginLeft, legendY + 22);
+  ctx.fillText("0 dB（峰值）", marginLeft + legendW - 62, legendY + 22);
+  try {
+    return canvas.toDataURL("image/png");
+  } catch {
+    return "";
+  }
+}
+
+// src/util.js
+function formatBytes(n) {
+  const v = Number(n || 0);
+  if (!v) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let i = 0;
+  let x = v;
+  while (x >= 1024 && i < units.length - 1) {
+    x /= 1024;
+    i += 1;
+  }
+  return `${x.toFixed(x >= 100 || i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+// src/analyzer.js
+var FFT_SIZE = 4096;
+var COLUMNS = 640;
+var MAX_SECONDS = 900;
+var DECODE_TIMEOUT_MS = 3e5;
+var CACHE_LIMIT = 4;
+var HEADER_BYTES = 8192;
+var BANDS = [
+  { f: 1e3, w: 640, label: "1k" },
+  { f: 2e3, w: 1200, label: "2k" },
+  { f: 4e3, w: 2400, label: "4k" },
+  { f: 8e3, w: 4e3, label: "8k" },
+  { f: 12e3, w: 3e3, label: "12k" },
+  { f: 14e3, w: 3e3, label: "14k" },
+  { f: 16e3, w: 3e3, label: "16k" },
+  { f: 18e3, w: 3e3, label: "18k" },
+  { f: 2e4, w: 3e3, label: "20k" }
+];
+var Analyzer = class {
+  constructor({ ctx, ffmpeg, canvasFactory, maxSeconds, timeoutMs, columns } = {}) {
+    this.ctx = ctx;
+    this.ffmpeg = ffmpeg;
+    this.canvasFactory = canvasFactory || null;
+    this.columns = Number(columns) > 0 ? Number(columns) : COLUMNS;
+    this.maxSeconds = Number(maxSeconds) > 0 ? Number(maxSeconds) : MAX_SECONDS;
+    this.decodeTimeoutMs = Number(timeoutMs) > 0 ? Number(timeoutMs) : DECODE_TIMEOUT_MS;
+    this.running = false;
+    this.cache = /* @__PURE__ */ new Map();
+  }
+  cacheGet(key) {
+    const hit = this.cache.get(key);
+    if (!hit) return null;
+    this.cache.delete(key);
+    this.cache.set(key, hit);
+    return hit;
+  }
+  cachePut(key, value) {
+    this.cache.set(key, value);
+    while (this.cache.size > CACHE_LIMIT) {
+      this.cache.delete(this.cache.keys().next().value);
+    }
+  }
+  async decode(path, onProgress, expectedSeconds = 0, slot = 0) {
+    const { privateAbs } = await privateTarget(this.ctx, {
+      absolutePathOf: (dir, rel) => this.absoluteOf(dir, rel)
+    });
+    if (!privateAbs) throw new Error("无法解析私有目录路径");
+    return decodeToPcm({
+      ctx: this.ctx,
+      ffmpegPath: this.ffmpeg.relPath,
+      privateAbs,
+      inputPath: path,
+      expectedSeconds,
+      maxSeconds: this.maxSeconds,
+      timeoutMs: this.decodeTimeoutMs,
+      slot,
+      onProgress
+    });
+  }
+  absoluteOf(dir, rel) {
+    const base = String(dir?.displayPath || "").replace(/[\\/]+$/, "");
+    if (!base) return "";
+    return rel ? `${base}\\${String(rel).replace(/\//g, "\\")}` : base;
+  }
+  async stream(pcm, onProgress) {
+    return spectrogramOf({
+      ctx: this.ctx,
+      pcm,
+      columns: this.columns,
+      fftSize: FFT_SIZE,
+      onProgress
+    });
+  }
+  /** 读文件头拿声明规格 */
+  async header(path) {
+    const res = await readBytes(this.ctx, path, { maxBytes: HEADER_BYTES });
+    if (!res.ok) return null;
+    const bytes = toBytes(res.data);
+    return bytes ? parseAudioHeader(bytes) : null;
+  }
+  /** 解码 + 计算；命中缓存时连解码都跳过（键 = 路径 + 源文件字节数） */
+  async measure(file, onProgress) {
+    const size = await fileSize(this.ctx, file.path);
+    if (!size) throw new Error(`文件不可读：${file.label || file.path}`);
+    const key = `${file.path}|${size}`;
+    const hit = this.cacheGet(key);
+    if (hit) return { ...hit, cacheHit: true };
+    const pcm = await this.decode(file.path, onProgress, 0);
+    const spec = await this.stream(pcm, onProgress);
+    const declared = await this.header(file.path);
+    const entry = {
+      spec,
+      size,
+      summary: summarize(spec),
+      bands: BANDS.map((b) => ({ ...b, db: bandLevel(spec, b.f, b.w) })),
+      declared,
+      declaredText: describeDeclared(declared),
+      screening: screenSpectrum(spec, declared)
+    };
+    this.cachePut(key, entry);
+    return { ...entry, cacheHit: false };
+  }
+  /** 单文件核验：返回数据 + 图 */
+  async analyze(file, onProgress) {
+    if (this.running) throw new Error("上一个分析还没结束");
+    this.running = true;
+    try {
+      const data = await this.measure(file, onProgress);
+      const label = file.label || "本地文件";
+      const imageUrl = renderSpectrum(
+        [
+          {
+            spec: data.spec,
+            label,
+            sub: `${formatBytes(data.size)}${data.declaredText ? ` · ${data.declaredText}` : ""} · 带宽 ${(data.summary.bandwidth / 1e3).toFixed(1)}kHz`
+          }
+        ],
+        {
+          title: "频谱",
+          subtitle: `0–${Math.round(Math.min(48e3, data.spec.sampleRate / 2) / 1e3)}kHz · ${Math.round(
+            data.spec.seconds
+          )}s · 相对峰值 dB`,
+          canvasFactory: this.canvasFactory
+        }
+      );
+      return {
+        file,
+        imageUrl,
+        bands: data.bands,
+        summary: data.summary,
+        declared: data.declared,
+        declaredText: data.declaredText,
+        screening: data.screening,
+        spectro: data.spec,
+        seconds: data.spec.seconds,
+        cacheHit: data.cacheHit
+      };
+    } finally {
+      this.running = false;
+    }
+  }
+  /**
+   * 多文件对比：同一频率轴、同一 dB 基准，默认按整段 RMS 对齐响度。
+   * 解码并行（各自独立 PCM 槽位），FFT 串行（CPU 密集）。
+   */
+  async compare(files, onProgress, options = {}) {
+    if (this.running) throw new Error("上一个分析还没结束");
+    const list = (files || []).filter((f) => f && f.path);
+    if (list.length < 2) throw new Error("至少选择两个文件才能对比");
+    this.running = true;
+    try {
+      const missing = [];
+      const items = [];
+      for (const file of list.slice(0, 6)) {
+        const size = await fileSize(this.ctx, file.path);
+        if (!size) throw new Error(`文件不可读：${file.label || file.path}`);
+        const hit = this.cacheGet(`${file.path}|${size}`);
+        if (hit) items.push({ file, size, data: hit });
+        else {
+          missing.push({ file, size });
+          items.push({ file, size, data: null });
+        }
+      }
+      if (missing.length) {
+        onProgress?.(`解码 ${missing.length} 个文件…`);
+        const pcms = await Promise.all(
+          missing.map((m, i) => this.decode(m.file.path, null, 0, i))
+        );
+        for (let i = 0; i < missing.length; i += 1) {
+          onProgress?.(`分析 ${i + 1}/${missing.length}：${missing[i].file.label || ""}`);
+          const spec = await this.stream(pcms[i], null);
+          const declared = await this.header(missing[i].file.path);
+          this.cachePut(`${missing[i].file.path}|${missing[i].size}`, {
+            spec,
+            size: missing[i].size,
+            summary: summarize(spec),
+            bands: BANDS.map((b) => ({ ...b, db: bandLevel(spec, b.f, b.w) })),
+            declared,
+            declaredText: describeDeclared(declared),
+            screening: screenSpectrum(spec, declared)
+          });
+          const slot = items.find((it) => it.file === missing[i].file);
+          if (slot) slot.data = this.cacheGet(`${missing[i].file.path}|${missing[i].size}`);
+        }
+      }
+      const ready = items.map((it) => it.data);
+      if (ready.some((d) => !d)) throw new Error("有文件未能完成分析");
+      const sharedPeak = Math.max(...ready.map((d) => d.spec.peak));
+      const maxRms = Math.max(...ready.map((d) => d.spec.rmsDb));
+      const align = options.alignLoudness !== false;
+      const panels = ready.map((data, i) => {
+        const spec = { ...data.spec };
+        const shift = align ? Math.max(0, maxRms - spec.rmsDb) : 0;
+        spec.refDb = sharedPeak - shift;
+        const summaryAligned = summarize(spec);
+        const file = list[i];
+        return {
+          spec,
+          label: file.label || `文件 ${i + 1}`,
+          sub: `${formatBytes(data.size)}${data.declaredText ? ` · ${data.declaredText}` : ""} · 带宽 ${(summaryAligned.bandwidth / 1e3).toFixed(1)}kHz`,
+          summary: summaryAligned,
+          data,
+          file,
+          shift
+        };
+      });
+      const imageUrl = renderSpectrum(panels, {
+        title: "多文件对比",
+        subtitle: align ? "同一频率轴、同一 dB 基准；已按响度对齐（RMS 差已补偿）" : "同一频率轴、同一 dB 基准；未做响度对齐",
+        panelHeight: 190,
+        canvasFactory: this.canvasFactory,
+        refDb: sharedPeak
+      });
+      return {
+        imageUrl,
+        sharedPeak,
+        alignLoudness: align,
+        versions: panels.map((p) => ({
+          label: p.label,
+          path: p.file?.path || "",
+          bytes: p.data.size,
+          declaredText: p.data.declaredText,
+          screening: p.data.screening,
+          rmsDb: p.data.spec.rmsDb,
+          loudnessShift: p.shift,
+          bandwidth: p.summary.bandwidth,
+          tilt: p.summary.tilt,
+          bands: p.summary.bands
+        }))
+      };
+    } finally {
+      this.running = false;
+    }
+  }
+};
+
+// src/ffmpeg.js
+var FfmpegLocator = class {
+  constructor(ctx) {
+    this.ctx = ctx;
+    this.relPath = "";
+    this.detectReason = "";
+  }
+  async detect(force = false) {
+    if (this.relPath && !force) return this.relPath;
+    this.relPath = "";
+    const res = await probeExecutable(this.ctx, "bin/ffmpeg.exe");
+    if (res.ok) {
+      this.relPath = "bin/ffmpeg.exe";
+      this.detectReason = "";
+      return this.relPath;
+    }
+    this.detectReason = `bin/ffmpeg.exe 不可用：${res.reason}`;
+    return "";
+  }
+};
+
+// src/exporter.js
+function triggerDownload(filename, href, revoke) {
+  const a = document.createElement("a");
+  a.href = href;
+  a.download = filename;
+  a.style.display = "none";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  if (revoke) setTimeout(() => URL.revokeObjectURL(href), 1e3);
+}
+function saveDataUrl(filename, dataUrl) {
+  if (!dataUrl) throw new Error("没有可导出的图片");
+  triggerDownload(filename, dataUrl, false);
+}
+function toCsv(header, rows) {
+  const esc = (v) => {
+    const text = String(v ?? "");
+    return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  return [header.map(esc).join(","), ...rows.map((r) => r.map(esc).join(","))].join("\r\n");
+}
+function saveCsv(filename, header, rows) {
+  const blob = new Blob([`\uFEFF${toCsv(header, rows)}`], { type: "text/csv;charset=utf-8" });
+  triggerDownload(filename, URL.createObjectURL(blob), true);
+}
+function safeName(text, fallback = "export") {
+  const base = String(text || "").replace(/[\\:*?"<>|]/g, "_").trim();
+  return base || fallback;
+}
+
+// src/ui/runtime.js
+var V = null;
+var Fragment = null;
+function setVue(vue) {
+  V = vue;
+  Fragment = vue.Fragment ?? "fragment";
+}
+function getVue() {
+  if (!V) throw new Error("Vue 运行时尚未注入，插件初始化未完成");
+  return V;
+}
+function h(...args) {
+  if (!V) throw new Error("Vue 运行时尚未注入，插件初始化未完成");
+  return V.h(...args);
+}
+
+// src/ui/InspectorPage.jsx
+function createInspectorPage({ ui, actions }) {
+  const vue = getVue();
+  const { defineComponent } = vue;
+  const s = ui.inspector;
+  return defineComponent({
+    name: "EchoInspectorPage",
+    setup() {
+      const toggle = (file) => {
+        const i = s.selected.findIndex((x) => x.path === file.path);
+        if (i >= 0) s.selected.splice(i, 1);
+        else s.selected.push(file);
+      };
+      const isSelected = (file) => s.selected.some((x) => x.path === file.path);
+      return () => {
+        const files = s.files || [];
+        const count = s.selected.length;
+        return h("div", { class: "eai-page" }, [
+          h("header", { class: "eai-head" }, [
+            h("div", {}, [
+              h("h2", {}, "音质核验"),
+              h(
+                "p",
+                { class: "eai-sub" },
+                s.directory?.displayPath ? `目录：${s.directory.displayPath}${files.length ? ` · ${files.length} 个音频文件` : ""}` : "选择一个音乐目录，勾选文件后核验或对比"
+              )
+            ]),
+            h("div", { class: "eai-head-ops" }, [
+              h("button", { class: "eai-btn", disabled: s.busy, onClick: () => actions.pickFolder() }, "选择文件夹"),
+              files.length ? h("button", { class: "eai-btn ghost", disabled: s.busy, onClick: () => actions.refreshFiles() }, "刷新") : null
+            ])
+          ]),
+          s.error ? h("div", { class: "eai-dialog-note" }, s.error) : null,
+          h("div", { class: "eai-cards" }, [
+            h("div", { class: "eai-card" }, [
+              h("span", { class: "eai-card-label" }, "可选文件"),
+              h("strong", { class: "eai-card-value" }, String(files.length)),
+              h("span", { class: "eai-card-hint" }, s.truncated ? "已达上限，仅显示前若干" : "当前目录")
+            ]),
+            h("div", { class: "eai-card" }, [
+              h("span", { class: "eai-card-label" }, "已选择"),
+              h("strong", { class: "eai-card-value" }, String(count)),
+              h("span", { class: "eai-card-hint" }, count >= 2 ? "可对比" : "对比需 ≥2")
+            ])
+          ]),
+          h("div", { class: "eai-toolbar" }, [
+            h(
+              "button",
+              {
+                class: "eai-btn primary",
+                disabled: s.busy || count < 1,
+                onClick: () => actions.analyzeSelected()
+              },
+              count > 1 ? `核验首个（已选 ${count}）` : "核验选中"
+            ),
+            h(
+              "button",
+              {
+                class: "eai-btn",
+                disabled: s.busy || count < 2,
+                onClick: () => actions.compareSelected()
+              },
+              "对比选中（≥2）"
+            ),
+            count ? h("button", { class: "eai-btn ghost", onClick: () => actions.clearSelection() }, "清空选择") : null,
+            s.busy ? h("span", { class: "eai-dialog-tip" }, s.progress || "处理中…") : null
+          ]),
+          files.length ? h(
+            "div",
+            { class: "eai-list" },
+            files.map(
+              (f) => h(
+                "div",
+                {
+                  class: ["eai-row", isSelected(f) ? "is-on" : ""],
+                  key: f.path,
+                  onClick: () => toggle(f),
+                  title: f.path
+                },
+                [
+                  h("span", { class: "eai-check" }, isSelected(f) ? "✓" : ""),
+                  h("span", { class: "eai-row-name" }, f.name),
+                  h("span", { class: "eai-row-meta" }, formatBytes(f.size))
+                ]
+              )
+            )
+          ) : h("div", { class: "eai-empty" }, [
+            h("p", {}, s.directory ? "这个目录下没有找到音频文件" : "还没有选择目录"),
+            !s.directory ? h("button", { class: "eai-btn", onClick: () => actions.pickFolder() }, "选择文件夹") : null
+          ])
+        ]);
+      };
+    }
+  });
+}
+
+// src/ui/SpectrumDialog.jsx
+function createSpectrumDialog({ ui, onExportImage, onExportCompare }) {
+  const vue = getVue();
+  const { defineComponent } = vue;
+  const d = ui.spectrum;
+  const close = () => {
+    d.open = false;
+  };
+  const bar = (band) => {
+    const db = Number.isFinite(band.db) ? band.db : -110;
+    const pct = Math.max(2, Math.min(100, (db + 110) / 110 * 100));
+    return h("div", { class: "eai-band-row", key: band.label }, [
+      h("span", { class: "eai-band-label" }, band.label),
+      h("span", { class: "eai-band-track" }, [h("i", { style: `width:${pct}%` })]),
+      h("span", { class: "eai-band-db" }, Number.isFinite(band.db) ? `${band.db.toFixed(1)} dB` : "—")
+    ]);
+  };
+  const screenRow = (result) => {
+    if (!result?.screening) return null;
+    const tone = VERDICT_TONE[result.screening.verdict] || "mute";
+    return h("div", { class: ["eai-screen", `is-${tone}`] }, [
+      h("span", { class: "eai-screen-badge" }, VERDICT_LABEL[result.screening.verdict] || result.screening.verdict),
+      h("span", { class: "eai-screen-text" }, result.screening.note),
+      result.declaredText ? h("span", { class: "eai-screen-decl" }, `声明 ${result.declaredText}`) : null
+    ]);
+  };
+  const compareView = (c) => h("div", { class: "eai-compare-view" }, [
+    h("img", { class: "eai-compare-line", src: c.imageUrl, alt: "多文件对比频谱" }),
+    h("div", { class: "eai-compare-table" }, [
+      h("div", { class: "eai-compare-tr head" }, [
+        h("span", {}, "文件 / 结论"),
+        h("span", {}, "声明"),
+        h("span", {}, "体积"),
+        h("span", {}, "带宽"),
+        h("span", {}, "落差")
+      ]),
+      ...c.versions.map(
+        (v) => h("div", { class: "eai-compare-tr", key: v.path || v.label }, [
+          h("span", { class: "eai-compare-quality" }, [
+            v.label,
+            v.screening ? h(
+              "em",
+              { class: `eai-chip tone-${VERDICT_TONE[v.screening.verdict] || "mute"}`, title: v.screening.note },
+              VERDICT_LABEL[v.screening.verdict] || v.screening.verdict
+            ) : null
+          ]),
+          h("span", { class: "eai-scan-mono" }, v.declaredText || "—"),
+          h("span", {}, formatBytes(v.bytes)),
+          h("span", {}, v.bandwidth ? `${(v.bandwidth / 1e3).toFixed(1)}k` : "—"),
+          h("span", {}, v.tilt === null || v.tilt === void 0 ? "—" : v.tilt.toFixed(1))
+        ])
+      )
+    ]),
+    h(
+      "div",
+      { class: "eai-dialog-tip" },
+      c.alignLoudness === false ? "未做响度对齐。" : "已按整段 RMS 对齐响度，避免把「更响」误读成「更好」；有效带宽按 -50 dB 口径。"
+    )
+  ]);
+  return defineComponent({
+    name: "EchoInspectorDialog",
+    setup() {
+      return () => {
+        if (!d.open) return null;
+        const isCompare = d.mode === "compare";
+        const result = d.result;
+        const hasCompare = isCompare && d.compare?.ready;
+        return h("div", { class: "eai-overlay", onClick: (e) => e.target === e.currentTarget && close() }, [
+          h("div", { class: "eai-dialog eai-spectrum" }, [
+            h("div", { class: "eai-dialog-head" }, [
+              h("div", {}, [
+                h("div", { class: "eai-dialog-title" }, isCompare ? "多文件对比" : "音质核验"),
+                h(
+                  "div",
+                  { class: "eai-dialog-sub" },
+                  isCompare ? `${d.compare?.versions?.length || 0} 个文件` : result?.file?.label || result?.file?.path || "本地文件"
+                )
+              ]),
+              h("button", { class: "eai-btn ghost tiny", onClick: close }, "✕")
+            ]),
+            h("div", { class: "eai-dialog-body" }, [
+              d.loading ? h("div", { class: "eai-dialog-loading" }, [
+                h("div", { class: "eai-bar indeterminate" }),
+                h("span", {}, d.progress || "分析中…")
+              ]) : null,
+              d.error ? h("div", { class: "eai-dialog-note" }, d.error) : null,
+              !d.loading && !isCompare && result ? h("div", {}, [
+                h("img", { class: "eai-compare-line", src: result.imageUrl, alt: "频谱图" }),
+                h("div", { class: "eai-bands" }, result.bands.map(bar)),
+                screenRow(result)
+              ]) : null,
+              !d.loading && hasCompare ? compareView(d.compare) : null
+            ]),
+            h("div", { class: "eai-dialog-foot" }, [
+              h(
+                "span",
+                { class: "eai-dialog-tip" },
+                "结论基于频谱断崖与声明规格，「疑似」不等于证据，需结合来源判断。"
+              ),
+              h("div", { class: "eai-dialog-actions" }, [
+                hasCompare ? h("button", { class: "eai-btn ghost", onClick: () => onExportCompare?.(d.compare) }, "导出 CSV") : result?.imageUrl ? h("button", { class: "eai-btn ghost", onClick: () => onExportImage?.(result) }, "导出图片") : null,
+                h("button", { class: "eai-btn ghost", onClick: close }, "关闭")
+              ])
+            ])
+          ])
+        ]);
+      };
+    }
+  });
+}
+
+// src/index.js
+var runtime = null;
+function withErrorBoundary(component, name) {
+  const vue = getVue();
+  return vue.defineComponent({
+    name: `Guarded${name}`,
+    setup() {
+      return () => vue.h(component, {
+        onErrorCaptured: (error) => {
+          console.warn(`[echo-inspector] ${name} 渲染失败`, error?.message || error);
+          return false;
+        }
+      });
+    }
+  });
+}
+function progressTo(state) {
+  return (message) => {
+    if (typeof message === "string") state.progress = message;
+  };
+}
+async function activate(ctx) {
+  setVue(ctx.vue);
+  const vue = getVue();
+  const ui = vue.reactive({
+    inspector: {
+      directory: null,
+      files: [],
+      truncated: false,
+      selected: [],
+      busy: false,
+      progress: "",
+      error: ""
+    },
+    spectrum: {
+      open: false,
+      mode: "single",
+      loading: false,
+      progress: "",
+      error: "",
+      result: null,
+      compare: { ready: false, imageUrl: "", versions: [], alignLoudness: true }
+    }
+  });
+  const ffmpeg = new FfmpegLocator(ctx);
+  const canvasFactory = (w, h2) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h2;
+    return canvas;
+  };
+  const analyzer = new Analyzer({ ctx, ffmpeg, canvasFactory });
+  const finishSpectrum = () => {
+    ui.spectrum.loading = false;
+    ui.spectrum.progress = "";
+  };
+  const ensureFfmpeg = async () => {
+    const path = await ffmpeg.detect(true);
+    if (!path) {
+      throw new Error(
+        `没有可用的 ffmpeg。${ffmpeg.detectReason} 请下载 Windows 版 ffmpeg.exe 放到插件的 bin 目录后重试。`
+      );
+    }
+  };
+  const absoluteOf = (dir, rel) => {
+    const base = String(dir?.displayPath || "").replace(/[\\/]+$/, "");
+    if (!base) return "";
+    return rel ? `${base}\\${String(rel).replace(/\//g, "\\")}` : base;
+  };
+  const listAudio = async (dir) => {
+    const res = await ctx.fs.listFiles({
+      directory: dir,
+      options: { recursive: true, maxDepth: 3, limit: 2e3, kinds: ["audio"] }
+    });
+    const entries = res?.files ?? res?.entries ?? [];
+    return {
+      truncated: Boolean(res?.limitReached),
+      files: entries.map((e) => ({
+        name: e.name,
+        relPath: e.relativePath,
+        path: absoluteOf(dir, e.relativePath),
+        size: Number(e.size || 0)
+      }))
+    };
+  };
+  const actions = {
+    async pickFolder() {
+      ui.inspector.busy = true;
+      ui.inspector.error = "";
+      try {
+        const res = await ctx.fs.requestDirectory({
+          access: "read",
+          purpose: "选择要核验的音乐目录",
+          persist: true
+        });
+        if (!res?.ok) throw new Error(res?.error?.message || "打开目录选择器失败");
+        if (res.canceled) return;
+        const dir = res.directory;
+        ui.inspector.directory = dir;
+        ui.inspector.selected = [];
+        await actions.refreshFiles();
+      } catch (error) {
+        ui.inspector.error = error?.message || String(error);
+      } finally {
+        ui.inspector.busy = false;
+      }
+    },
+    async refreshFiles() {
+      const dir = ui.inspector.directory;
+      if (!dir) return;
+      ui.inspector.busy = true;
+      ui.inspector.error = "";
+      try {
+        const { files, truncated } = await listAudio(dir);
+        ui.inspector.files = files;
+        ui.inspector.truncated = truncated;
+        ui.inspector.selected = ui.inspector.selected.filter((s) => files.some((f) => f.path === s.path));
+      } catch (error) {
+        ui.inspector.error = error?.message || String(error);
+      } finally {
+        ui.inspector.busy = false;
+      }
+    },
+    clearSelection() {
+      ui.inspector.selected = [];
+    },
+    /** 核验选中的第一个文件（多选时提示口径） */
+    async analyzeSelected() {
+      const files = ui.inspector.selected;
+      if (!files.length) return;
+      const target = files[0];
+      ui.spectrum.open = true;
+      ui.spectrum.mode = "single";
+      ui.spectrum.loading = true;
+      ui.spectrum.result = null;
+      ui.spectrum.error = "";
+      ui.spectrum.progress = "准备中…";
+      try {
+        await ensureFfmpeg();
+        const result = await analyzer.analyze(
+          { path: target.path, label: target.name },
+          progressTo(ui.spectrum)
+        );
+        ui.spectrum.result = result;
+      } catch (error) {
+        ui.spectrum.error = error?.message || String(error);
+      } finally {
+        finishSpectrum();
+      }
+    },
+    async compareSelected() {
+      const files = ui.inspector.selected;
+      if (files.length < 2) return;
+      ui.spectrum.open = true;
+      ui.spectrum.mode = "compare";
+      ui.spectrum.loading = true;
+      ui.spectrum.error = "";
+      ui.spectrum.progress = "准备中…";
+      ui.spectrum.compare = { ready: false, imageUrl: "", versions: [], alignLoudness: true };
+      try {
+        await ensureFfmpeg();
+        const result = await analyzer.compare(
+          files.map((f) => ({ path: f.path, label: f.name })),
+          progressTo(ui.spectrum)
+        );
+        ui.spectrum.compare = {
+          ready: true,
+          imageUrl: result.imageUrl,
+          versions: result.versions,
+          alignLoudness: result.alignLoudness
+        };
+      } catch (error) {
+        ui.spectrum.error = error?.message || String(error);
+      } finally {
+        finishSpectrum();
+      }
+    },
+    exportImage(result) {
+      try {
+        const name = result?.file?.label || "频谱";
+        saveDataUrl(`${safeName(name)}-频谱.png`, result?.imageUrl);
+        ctx.toast?.success?.("图片已保存");
+      } catch (error) {
+        ctx.toast?.warning?.(error?.message || "导出失败");
+      }
+    },
+    exportCompare(compare) {
+      const versions = compare?.versions || [];
+      if (!versions.length) return;
+      saveCsv(
+        "多文件对比.csv",
+        ["文件", "体积(MB)", "声明规格", "筛查结论", "有效带宽(kHz)", "高频落差(dB)", "响度补偿(dB)", "路径"],
+        versions.map((v) => [
+          v.label,
+          (v.bytes / 1048576).toFixed(1),
+          v.declaredText || "未知",
+          VERDICT_LABEL[v.screening?.verdict] || "—",
+          (v.bandwidth / 1e3).toFixed(1),
+          v.tilt === null || v.tilt === void 0 ? "" : v.tilt.toFixed(1),
+          (v.loudnessShift || 0).toFixed(1),
+          v.path
+        ])
+      );
+    }
+  };
+  const deps = { ctx, ui, actions, analyzer, ffmpeg };
+  ctx.ui.addPage({
+    id: "audio-inspector",
+    title: "音质核验",
+    icon: "tabler:wave-sine",
+    order: 61,
+    component: withErrorBoundary(createInspectorPage(deps), "核验页"),
+    sidebar: { section: "plugins", sectionTitle: "插件", order: 61 }
+  });
+  ctx.ui.teleport(createSpectrumDialog(deps), { id: "echo-inspector-dialog" });
+  runtime = { ctx, ui, analyzer, ffmpeg, actions };
+  return runtime;
+}
+async function deactivate() {
+  runtime = null;
+}
+function getRuntime() {
+  return runtime;
+}
+export {
+  activate,
+  deactivate,
+  getRuntime
+};

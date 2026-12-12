@@ -1,0 +1,35 @@
+{
+  "name": "echo-audio-inspector",
+  "private": true,
+  "version": "1.0.0",
+  "description": "EchoMusic 插件：本地音频频谱核验与多文件对比（自算 FFT）",
+  "type": "module",
+  "license": "MIT",
+  "main": "src/index.js",
+  "keywords": [
+    "echomusic",
+    "plugin",
+    "spectrogram",
+    "fft",
+    "audio-quality"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Leondanxi/echomusic-audio-inspector.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Leondanxi/echomusic-audio-inspector/issues"
+  },
+  "homepage": "https://github.com/Leondanxi/echomusic-audio-inspector#readme",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node harness.mjs",
+    "verify": "node build.mjs && node harness.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.10",
+    "jsdom": "^25.0.1",
+    "vue": "^3.5.13",
+    "@napi-rs/canvas": "^1.2.1"
+  }
+}
