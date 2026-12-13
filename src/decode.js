@@ -167,5 +167,14 @@ export async function decodeBuiltin({
   }
 
   if (!accumulator || written === 0) throw new Error("没有解出任何音频样本");
+
+  // 自检：解出的时长明显短于声明，说明读取/解码被截断，宁可报错也不要出一张错图
+  if (totalSeconds > 0 && written < totalSeconds * rate * 0.97) {
+    const error = new Error(
+      `解码被截断：声明 ${totalSeconds.toFixed(1)}s，实际只解出 ${(written / rate).toFixed(1)}s`,
+    );
+    error.code = "DECODE_TRUNCATED";
+    throw error;
+  }
   return accumulator.finish();
 }

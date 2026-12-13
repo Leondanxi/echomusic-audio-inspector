@@ -3888,6 +3888,13 @@ async function decodeBuiltin({
     if (typeof decoder.free === "function") await decoder.free();
   }
   if (!accumulator || written === 0) throw new Error("没有解出任何音频样本");
+  if (totalSeconds > 0 && written < totalSeconds * rate * 0.97) {
+    const error = new Error(
+      `解码被截断：声明 ${totalSeconds.toFixed(1)}s，实际只解出 ${(written / rate).toFixed(1)}s`
+    );
+    error.code = "DECODE_TRUNCATED";
+    throw error;
+  }
   return accumulator.finish();
 }
 
@@ -4813,6 +4820,7 @@ var Library = class {
 };
 
 // src/player.js
+var QUEUE_TITLE = "本地音乐";
 var urlCache = /* @__PURE__ */ new Map();
 function trackToSong(track, audioUrl = "") {
   return {
@@ -4859,7 +4867,14 @@ var LocalPlayer = class {
     }
     const player = this.ctx.player;
     if (typeof player?.replaceQueueAndPlay === "function") {
-      await player.replaceQueueAndPlay(songs, start);
+      await player.replaceQueueAndPlay(songs, {
+        requestedSong: songs[start],
+        queueId: "queue:local-music",
+        title: QUEUE_TITLE,
+        subtitle: "",
+        type: "manual",
+        dynamic: false
+      });
     } else if (typeof player?.playTrack === "function") {
       await player.playTrack(songs[start]);
     } else {

@@ -10,6 +10,9 @@
  *   2. 注册 audioSource 解析器，按 track.key 兜底返回同一个 file URL（宿主若清空 audioUrl 也能播）。
  */
 
+/** 播放器里显示的队列名 */
+export const QUEUE_TITLE = "本地音乐";
+
 /** file URL 缓存：同一路径不重复向宿主申请 */
 const urlCache = new Map();
 
@@ -64,7 +67,17 @@ export class LocalPlayer {
 
     const player = this.ctx.player;
     if (typeof player?.replaceQueueAndPlay === "function") {
-      await player.replaceQueueAndPlay(songs, start);
+      // 第二个参数是**队列描述对象**，不是索引：
+      // - requestedSong 决定从哪首开始（不传就永远从第 0 首播）
+      // - title 决定播放器里显示的队列名（不传会退化成「播放队列」或上一个队列名）
+      await player.replaceQueueAndPlay(songs, {
+        requestedSong: songs[start],
+        queueId: "queue:local-music",
+        title: QUEUE_TITLE,
+        subtitle: "",
+        type: "manual",
+        dynamic: false,
+      });
     } else if (typeof player?.playTrack === "function") {
       await player.playTrack(songs[start]);
     } else {

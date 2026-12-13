@@ -313,9 +313,10 @@ const ctx = {
     playbackState: vue.ref(""),
     currentTime: vue.ref(0),
     duration: vue.ref(0),
-    async replaceQueueAndPlay(songs, index) {
-      this.played.push({ mode: "queue", count: songs.length, index, songs });
-      this.currentTrackId.value = songs[index]?.id || "";
+    async replaceQueueAndPlay(songs, options = {}) {
+      const start = Math.max(0, songs.indexOf(options.requestedSong));
+      this.played.push({ mode: "queue", count: songs.length, index: start, songs, options });
+      this.currentTrackId.value = songs[start]?.id || "";
       this.playbackState.value = "playing";
       this.isPlaying.value = true;
       return true;
@@ -382,7 +383,9 @@ const isFileUrl = (v) => String(v || "").startsWith("file://");
   ctx.player.played.length = 0;
   await rt.actions.playAt(0);
   const last = ctx.player.played[ctx.player.played.length - 1];
-  check("整列表交给宿主队列", last?.mode === "queue" && last.count === 4 && last.index === 0, `mode=${last?.mode} count=${last?.count} index=${last?.index}`);
+  check("整列表交给宿主队列", last?.mode === "queue" && last.count === 4, `mode=${last?.mode} count=${last?.count}`);
+  check("队列从选中曲目开始", last?.options?.requestedSong?.id === last?.songs?.[0]?.id, String(last?.options?.requestedSong?.title || ""));
+  check("队列名显示本地音乐", last?.options?.title === "本地音乐", String(last?.options?.title));
   check("当前曲目带 audioUrl", isFileUrl(last?.songs?.[0]?.audioUrl), last?.songs?.[0]?.audioUrl);
   check("非当前曲目不预取地址", last?.songs?.[1]?.audioUrl === "", "");
   check("曲目带 hash 与本地标记", Boolean(last?.songs?.[0]?.hash) && last.songs[0].localTrack === true, "");
@@ -390,7 +393,7 @@ const isFileUrl = (v) => String(v || "").startsWith("file://");
 
   await rt.actions.playAt(1);
   const second = ctx.player.played[ctx.player.played.length - 1];
-  check("从指定序号开始播", second.index === 1 && isFileUrl(second.songs[1].audioUrl), `index=${second.index}`);
+  check("从指定序号开始播", second.options?.requestedSong?.id === second.songs[1]?.id && isFileUrl(second.songs[1].audioUrl), String(second.options?.requestedSong?.title || ""));
 }
 
 {
