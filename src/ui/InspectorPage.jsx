@@ -38,7 +38,7 @@ export function createInspectorPage({ ui, actions }) {
               ),
             ]),
             h("div", { class: "eai-head-ops" }, [
-              h("button", { class: "eai-btn", disabled: s.busy, onClick: () => actions.pickFolder() }, "选择文件夹"),
+              h("button", { class: "eai-btn", disabled: s.busy, onClick: () => actions.pickFolderLegacy() }, "选择文件夹"),
               files.length
                 ? h("button", { class: "eai-btn ghost", disabled: s.busy, onClick: () => actions.refreshFiles() }, "刷新")
                 : null,
@@ -106,7 +106,7 @@ export function createInspectorPage({ ui, actions }) {
               )
             : h("div", { class: "eai-empty" }, [
                 h("p", {}, s.directory ? "这个目录下没有找到音频文件" : "还没有选择目录"),
-                !s.directory ? h("button", { class: "eai-btn", onClick: () => actions.pickFolder() }, "选择文件夹") : null,
+                !s.directory ? h("button", { class: "eai-btn", onClick: () => actions.pickFolderLegacy() }, "选择文件夹") : null,
               ]),
         ]);
       };

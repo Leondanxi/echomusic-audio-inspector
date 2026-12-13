@@ -746,6 +746,12 @@ function formatBytes(n) {
   }
   return `${x.toFixed(x >= 100 || i === 0 ? 0 : 1)} ${units[i]}`;
 }
+function formatDuration(seconds) {
+  const s = Math.max(0, Math.round(Number(seconds) || 0));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${String(r).padStart(2, "0")}`;
+}
 
 // src/analyzer.js
 var FFT_SIZE = 4096;
@@ -983,6 +989,237 @@ var Analyzer = class {
   }
 };
 
+// src/library.js
+function trackKey(filePath) {
+  let h2 = 2166136261;
+  const s = String(filePath || "").toLowerCase();
+  for (let i = 0; i < s.length; i += 1) {
+    h2 ^= s.charCodeAt(i);
+    h2 = Math.imul(h2, 16777619);
+  }
+  return `local:${(h2 >>> 0).toString(36)}`;
+}
+var AUDIO_EXT = /\.(flac|wav|mp3|m4a|aac|ogg|opus|ape|wma|aiff?)$/i;
+function baseName(p) {
+  const parts = String(p).split(/[\\/]/);
+  return parts[parts.length - 1] || p;
+}
+function stripExt(name) {
+  return name.replace(/\.[^.]+$/, "");
+}
+function guessFromName(name) {
+  const base = stripExt(name);
+  const m = base.match(/^\s*(.+?)\s+[-–—]\s+(.+?)\s*$/);
+  if (m) return { artist: m[1].trim(), title: m[2].trim() };
+  return { artist: "", title: base };
+}
+var Library = class {
+  constructor(ctx) {
+    this.ctx = ctx;
+    this.folders = [];
+    this.tracks = [];
+    this.byKey = /* @__PURE__ */ new Map();
+  }
+  async load() {
+    try {
+      const saved = await this.ctx.storage.get("library.v1");
+      if (saved && Array.isArray(saved.tracks)) {
+        this.folders = Array.isArray(saved.folders) ? saved.folders : [];
+        this.tracks = saved.tracks;
+        this.reindex();
+      }
+    } catch (error) {
+      console.warn("[echo-inspector] 读取曲库失败", error?.message || error);
+    }
+    return this.tracks;
+  }
+  async save() {
+    try {
+      await this.ctx.storage.set("library.v1", { folders: this.folders, tracks: this.tracks });
+    } catch (error) {
+      console.warn("[echo-inspector] 保存曲库失败", error?.message || error);
+    }
+  }
+  reindex() {
+    this.byKey = new Map(this.tracks.map((t) => [t.key, t]));
+  }
+  get(key) {
+    return this.byKey.get(key) || null;
+  }
+  /** 扫描一个目录并合并进曲库；返回本次新增/更新数量 */
+  async scanFolder(folderPath, onProgress) {
+    const res = await this.ctx.fs.listFiles(folderPath, {
+      recursive: true,
+      maxDepth: 8,
+      kinds: ["audio"],
+      limit: 5e3
+    });
+    const files = (res?.files || []).filter((f) => {
+      const p = f.path || f.relativePath || "";
+      return p && AUDIO_EXT.test(p);
+    });
+    const tracks = [];
+    const total = files.length;
+    let done = 0;
+    const queue = [...files];
+    const worker = async () => {
+      while (queue.length) {
+        const file = queue.shift();
+        const path = file.path || file.relativePath;
+        const name = baseName(path);
+        let meta = null;
+        try {
+          meta = await this.ctx.fs.readAudioMetadata(path);
+        } catch {
+          meta = null;
+        }
+        const guess = guessFromName(name);
+        tracks.push({
+          key: trackKey(path),
+          path,
+          name,
+          title: meta?.title || guess.title || name,
+          artist: meta?.artist || guess.artist || "",
+          album: meta?.album || "",
+          year: meta?.year || 0,
+          trackNo: meta?.track || 0,
+          genre: meta?.genre || "",
+          duration: Number(meta?.duration || 0),
+          size: Number(file.size || 0),
+          ext: (name.match(/(\.[^.]+)$/)?.[1] || "").toLowerCase(),
+          folder: path.replace(/[\\/][^\\/]+$/, ""),
+          hasTag: Boolean(meta?.title || meta?.artist),
+          matched: null
+        });
+        done += 1;
+        if (onProgress && (done % 10 === 0 || done === total)) onProgress(`读取标签 ${done}/${total}`);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, Math.max(1, total)) }, worker));
+    if (!this.folders.includes(folderPath)) this.folders.push(folderPath);
+    this.tracks = tracks;
+    this.reindex();
+    await this.save();
+    return { total: tracks.length, folder: folderPath };
+  }
+  /** 搜索 + 排序（默认专辑/曲序，其次标题） */
+  query({ keyword = "", sort = "default" } = {}) {
+    const kw = String(keyword || "").trim().toLowerCase();
+    let list = this.tracks;
+    if (kw) {
+      list = list.filter(
+        (t) => `${t.title} ${t.artist} ${t.album} ${t.name}`.toLowerCase().includes(kw)
+      );
+    }
+    const collator = new Intl.Collator("zh-Hans-CN", { numeric: true, sensitivity: "base" });
+    const sorted = [...list];
+    if (sort === "title") sorted.sort((a, b) => collator.compare(a.title, b.title));
+    else if (sort === "artist") sorted.sort((a, b) => collator.compare(a.artist, b.artist) || collator.compare(a.title, b.title));
+    else if (sort === "duration") sorted.sort((a, b) => b.duration - a.duration);
+    else if (sort === "size") sorted.sort((a, b) => b.size - a.size);
+    else
+      sorted.sort(
+        (a, b) => collator.compare(a.album, b.album) || (a.trackNo || 0) - (b.trackNo || 0) || collator.compare(a.title, b.title)
+      );
+    return sorted;
+  }
+};
+
+// src/player.js
+var urlCache = /* @__PURE__ */ new Map();
+function trackToSong(track, audioUrl = "") {
+  return {
+    id: track.key,
+    hash: track.key,
+    originalHash: track.key,
+    title: track.title,
+    name: track.title,
+    artist: track.artist,
+    album: track.album,
+    albumName: track.album,
+    duration: Math.round(Number(track.duration || 0)),
+    cover: "",
+    coverUrl: "",
+    audioUrl,
+    // 自定义标记：audioSource 解析器据此认领，不依赖 hash 前缀
+    source: "local-media",
+    filePath: track.path,
+    localTrack: true
+  };
+}
+var LocalPlayer = class {
+  constructor(ctx, library) {
+    this.ctx = ctx;
+    this.library = library;
+    this.paths = /* @__PURE__ */ new Map();
+  }
+  async fileUrl(path) {
+    if (urlCache.has(path)) return urlCache.get(path);
+    const res = await this.ctx.fs.getFileUrl(path);
+    if (!res?.ok || !res.url) throw new Error(res?.error?.message || "无法生成可播放地址");
+    urlCache.set(path, res.url);
+    return res.url;
+  }
+  /** 把整个列表交给宿主队列，并从第 index 首开始播 */
+  async play(tracks, index = 0) {
+    if (!tracks.length) throw new Error("列表为空");
+    const start = Math.min(Math.max(0, index), tracks.length - 1);
+    const songs = [];
+    for (const track of tracks) {
+      this.paths.set(track.key, track.path);
+      const audioUrl = track === tracks[start] ? await this.fileUrl(track.path) : "";
+      songs.push(trackToSong(track, audioUrl));
+    }
+    const player = this.ctx.player;
+    if (typeof player?.replaceQueueAndPlay === "function") {
+      await player.replaceQueueAndPlay(songs, start);
+    } else if (typeof player?.playTrack === "function") {
+      await player.playTrack(songs[start]);
+    } else {
+      throw new Error("宿主没有提供播放接口");
+    }
+    return songs[start];
+  }
+  async playOne(track) {
+    this.paths.set(track.key, track.path);
+    const audioUrl = await this.fileUrl(track.path);
+    const song = trackToSong(track, audioUrl);
+    const player = this.ctx.player;
+    if (typeof player?.playTrack === "function") await player.playTrack(song);
+    else await this.play([track], 0);
+    return song;
+  }
+  /** 解析器兜底：宿主任何阶段问到本地曲目都能拿到地址 */
+  registerSource() {
+    const audioSource = this.ctx.player?.audioSource;
+    if (!audioSource?.register) return false;
+    audioSource.register({
+      id: "echo-local-media",
+      position: "before-catalog",
+      order: 10,
+      match: ({ track }) => Boolean(track?.localTrack || this.paths.has(track?.hash)),
+      resolve: async ({ track }) => {
+        const path = track?.filePath || this.paths.get(track?.hash);
+        if (!path) return null;
+        const url = await this.fileUrl(path);
+        return { url, urls: [url] };
+      }
+    });
+    return true;
+  }
+  /** 播放状态快照，用于页面高亮与诊断 */
+  snapshot() {
+    const player = this.ctx.player;
+    return {
+      trackId: player?.currentTrackId?.value ?? player?.currentTrackId ?? "",
+      isPlaying: Boolean(player?.isPlaying?.value ?? player?.isPlaying),
+      state: player?.playbackState?.value ?? player?.playbackState ?? "",
+      currentTime: Number(player?.currentTime?.value ?? player?.currentTime ?? 0),
+      duration: Number(player?.duration?.value ?? player?.duration ?? 0)
+    };
+  }
+};
+
 // src/ffmpeg.js
 var FfmpegLocator = class {
   constructor(ctx) {
@@ -1079,7 +1316,7 @@ function createInspectorPage({ ui, actions }) {
               )
             ]),
             h("div", { class: "eai-head-ops" }, [
-              h("button", { class: "eai-btn", disabled: s.busy, onClick: () => actions.pickFolder() }, "选择文件夹"),
+              h("button", { class: "eai-btn", disabled: s.busy, onClick: () => actions.pickFolderLegacy() }, "选择文件夹"),
               files.length ? h("button", { class: "eai-btn ghost", disabled: s.busy, onClick: () => actions.refreshFiles() }, "刷新") : null
             ])
           ]),
@@ -1139,7 +1376,127 @@ function createInspectorPage({ ui, actions }) {
             )
           ) : h("div", { class: "eai-empty" }, [
             h("p", {}, s.directory ? "这个目录下没有找到音频文件" : "还没有选择目录"),
-            !s.directory ? h("button", { class: "eai-btn", onClick: () => actions.pickFolder() }, "选择文件夹") : null
+            !s.directory ? h("button", { class: "eai-btn", onClick: () => actions.pickFolderLegacy() }, "选择文件夹") : null
+          ])
+        ]);
+      };
+    }
+  });
+}
+
+// src/ui/LibraryPage.jsx
+function createLibraryPage({ ctx, ui, actions }) {
+  const vue = getVue();
+  const { defineComponent } = vue;
+  const s = ui.library;
+  const Inspector = createInspectorPage({ ui, actions });
+  return defineComponent({
+    name: "EchoLibraryPage",
+    setup() {
+      const rowPlay = (index) => actions.playAt(index);
+      return () => {
+        const tracks = s.view || [];
+        const playingKey = s.playingKey;
+        const tab = (id, label) => h(
+          "button",
+          { class: ["eai-tab", s.tab === id ? "is-on" : ""], onClick: () => s.tab = id },
+          label
+        );
+        return h("div", { class: "eai-page" }, [
+          h("header", { class: "eai-head" }, [
+            h("div", {}, [
+              h("h2", {}, "本地音乐"),
+              h(
+                "p",
+                { class: "eai-sub" },
+                s.folder ? `${s.folder} · ${s.tracks.length} 首` : "选择一个音乐文件夹，扫描后即可播放与核验"
+              )
+            ]),
+            h("div", { class: "eai-head-ops" }, [
+              h("button", { class: "eai-btn", disabled: s.busy, onClick: () => actions.pickFolder() }, "选择文件夹"),
+              s.tracks.length ? h("button", { class: "eai-btn ghost", disabled: s.busy, onClick: () => actions.rescan() }, "重新扫描") : null
+            ])
+          ]),
+          h("div", { class: "eai-tabs" }, [tab("library", "曲库"), tab("inspect", "核验")]),
+          s.error ? h("div", { class: "eai-dialog-note" }, s.error) : null,
+          s.busy ? h("div", { class: "eai-dialog-tip" }, s.progress || "处理中…") : null,
+          s.tab === "inspect" ? h(Inspector) : h("div", {}, [
+            h("div", { class: "eai-toolbar" }, [
+              h("input", {
+                class: "eai-search",
+                placeholder: "搜索标题 / 歌手 / 专辑",
+                value: s.keyword,
+                onInput: (e) => actions.setKeyword(e.target.value)
+              }),
+              h(
+                "select",
+                {
+                  class: "eai-select",
+                  value: s.sort,
+                  onChange: (e) => actions.setSort(e.target.value)
+                },
+                [
+                  h("option", { value: "default" }, "专辑 / 曲序"),
+                  h("option", { value: "title" }, "标题"),
+                  h("option", { value: "artist" }, "歌手"),
+                  h("option", { value: "duration" }, "时长"),
+                  h("option", { value: "size" }, "体积")
+                ]
+              ),
+              tracks.length ? h("button", { class: "eai-btn primary", onClick: () => actions.playAt(0) }, "播放全部") : null,
+              h("span", { class: "eai-dialog-tip" }, `${tracks.length} 首`)
+            ]),
+            tracks.length ? h(
+              "div",
+              { class: "eai-list" },
+              tracks.map(
+                (t, i) => h(
+                  "div",
+                  {
+                    class: ["eai-row", t.key === playingKey ? "is-playing" : ""],
+                    key: t.key,
+                    title: t.path
+                  },
+                  [
+                    h("span", { class: "eai-row-idx" }, t.key === playingKey ? "▶" : String(i + 1)),
+                    h("span", { class: "eai-row-main" }, [
+                      h("strong", {}, t.title || t.name),
+                      h("em", {}, [t.artist || "未知歌手", t.album ? ` · ${t.album}` : ""].join(""))
+                    ]),
+                    h("span", { class: "eai-row-meta" }, formatDuration(t.duration)),
+                    h("span", { class: "eai-row-meta" }, formatBytes(t.size)),
+                    h("span", { class: "eai-row-tag" }, (t.ext || "").replace(".", "").toUpperCase()),
+                    h("span", { class: "eai-row-ops" }, [
+                      h(
+                        "button",
+                        {
+                          class: "eai-btn tiny",
+                          onClick: (e) => {
+                            e.stopPropagation();
+                            rowPlay(i);
+                          }
+                        },
+                        "播放"
+                      ),
+                      h(
+                        "button",
+                        {
+                          class: "eai-btn tiny ghost",
+                          onClick: (e) => {
+                            e.stopPropagation();
+                            actions.inspectTrack(t);
+                          }
+                        },
+                        "核验"
+                      )
+                    ])
+                  ]
+                )
+              )
+            ) : h("div", { class: "eai-empty" }, [
+              h("p", {}, s.folder ? "没有找到音频文件" : "还没有扫描过目录"),
+              !s.folder ? h("button", { class: "eai-btn", onClick: () => actions.pickFolder() }, "选择文件夹") : null
+            ])
           ])
         ]);
       };
@@ -1283,6 +1640,18 @@ async function activate(ctx) {
   setVue(ctx.vue);
   const vue = getVue();
   const ui = vue.reactive({
+    library: {
+      tab: "library",
+      folder: "",
+      tracks: [],
+      view: [],
+      keyword: "",
+      sort: "default",
+      playingKey: "",
+      busy: false,
+      progress: "",
+      error: ""
+    },
     inspector: {
       directory: null,
       files: [],
@@ -1310,6 +1679,9 @@ async function activate(ctx) {
     return canvas;
   };
   const analyzer = new Analyzer({ ctx, ffmpeg, canvasFactory });
+  const library = new Library(ctx);
+  const player = new LocalPlayer(ctx, library);
+  const sourceRegistered = player.registerSource();
   const finishSpectrum = () => {
     ui.spectrum.loading = false;
     ui.spectrum.progress = "";
@@ -1343,8 +1715,88 @@ async function activate(ctx) {
       }))
     };
   };
+  const refreshView = () => {
+    ui.library.view = library.query({ keyword: ui.library.keyword, sort: ui.library.sort });
+  };
   const actions = {
+    // ---------- 曲库 ----------
     async pickFolder() {
+      try {
+        const res = await ctx.dialog.selectDirectory({ purpose: "选择本地音乐目录" });
+        if (!res || res.canceled) return;
+        const folder = res.paths && res.paths[0] || res.path || "";
+        if (!folder) return;
+        await actions.scanFolder(folder);
+      } catch (error) {
+        ui.library.error = error?.message || String(error);
+      }
+    },
+    async scanFolder(folder) {
+      ui.library.busy = true;
+      ui.library.error = "";
+      ui.library.progress = "扫描中…";
+      try {
+        const result = await library.scanFolder(folder, (msg) => {
+          ui.library.progress = msg;
+        });
+        ui.library.folder = folder;
+        ui.library.tracks = library.tracks;
+        refreshView();
+        ctx.toast?.success?.(`扫描完成：${result.total} 首`);
+      } catch (error) {
+        ui.library.error = error?.message || String(error);
+      } finally {
+        ui.library.busy = false;
+        ui.library.progress = "";
+      }
+    },
+    rescan() {
+      if (ui.library.folder) return actions.scanFolder(ui.library.folder);
+      return actions.pickFolder();
+    },
+    setKeyword(value) {
+      ui.library.keyword = String(value || "");
+      refreshView();
+    },
+    setSort(value) {
+      ui.library.sort = String(value || "default");
+      refreshView();
+    },
+    async playAt(index) {
+      const list = ui.library.view;
+      if (!list.length) return;
+      try {
+        const song = await player.play(list, index);
+        ui.library.playingKey = song.id;
+        const snap = player.snapshot();
+        if (snap.state === "error") ctx.toast?.warning?.("宿主播放失败，请查看控制台日志");
+        else ctx.toast?.info?.(`播放：${song.title}`);
+      } catch (error) {
+        ui.library.error = error?.message || String(error);
+        ctx.toast?.warning?.(error?.message || "播放失败");
+      }
+    },
+    async inspectTrack(track) {
+      ui.spectrum.open = true;
+      ui.spectrum.mode = "single";
+      ui.spectrum.loading = true;
+      ui.spectrum.result = null;
+      ui.spectrum.error = "";
+      ui.spectrum.progress = "准备中…";
+      try {
+        await ensureFfmpeg();
+        ui.spectrum.result = await analyzer.analyze(
+          { path: track.path, label: track.title || track.name },
+          progressTo(ui.spectrum)
+        );
+      } catch (error) {
+        ui.spectrum.error = error?.message || String(error);
+      } finally {
+        finishSpectrum();
+      }
+    },
+    // ---------- 核验（独立目录） ----------
+    async pickFolderLegacy() {
       ui.inspector.busy = true;
       ui.inspector.error = "";
       try {
@@ -1466,14 +1918,29 @@ async function activate(ctx) {
   const deps = { ctx, ui, actions, analyzer, ffmpeg };
   ctx.ui.addPage({
     id: "audio-inspector",
-    title: "音质核验",
+    title: "本地音乐",
     icon: "tabler:wave-sine",
     order: 61,
-    component: withErrorBoundary(createInspectorPage(deps), "核验页"),
+    component: withErrorBoundary(createLibraryPage(deps), "本地音乐页"),
     sidebar: { section: "plugins", sectionTitle: "插件", order: 61 }
   });
   ctx.ui.teleport(createSpectrumDialog(deps), { id: "echo-inspector-dialog" });
-  runtime = { ctx, ui, analyzer, ffmpeg, actions };
+  await library.load();
+  ui.library.tracks = library.tracks;
+  if (library.folders.length) ui.library.folder = library.folders[library.folders.length - 1];
+  refreshView();
+  const syncPlaying = () => {
+    const snap = player.snapshot();
+    ui.library.playingKey = snap.trackId ? String(snap.trackId) : "";
+  };
+  if (typeof ctx.events?.onTrackChange === "function") {
+    ctx.events.onTrackChange(syncPlaying);
+  }
+  if (typeof ctx.events?.onPlaybackStateChange === "function") {
+    ctx.events.onPlaybackStateChange(syncPlaying);
+  }
+  syncPlaying();
+  runtime = { ctx, ui, analyzer, ffmpeg, actions, library, player, refreshView };
   return runtime;
 }
 async function deactivate() {

@@ -22,6 +22,30 @@
 
 绝对路径由 `DirectoryRef.displayPath + relativePath` 拼出；不拼接裸路径传给宿主 API。
 
+## 本地曲库与播放
+
+`ctx.fs.listFiles` 是**双重重载**：传字符串走路径（`electron.plugins.fs.listFiles(id, path, opts)`），
+传 `{directory, options}` 走授权引用（`t.request("listFiles", ...)`）。本插件两条都用到：
+
+- 曲库扫描用 `ctx.dialog.selectDirectory()` 拿路径 → `listFiles(path, {...})`
+- 核验标签页用 `ctx.fs.requestDirectory()` 拿只读授权 → `listFiles({directory, options})`
+
+播放链路（宿主 Song 的可播放判定是 `hash || audioUrl` 非空）：
+
+```
+track.path → ctx.fs.getFileUrl() → file:// URL
+           → Song.audioUrl → ctx.player.replaceQueueAndPlay(songs, index)
+```
+
+同时注册 `ctx.player.audioSource.register({ position: "before-catalog", match, resolve })`，
+按 `track.hash` 兜底返回同一 URL；`track.filePath` 也随 Song 一起传，避免依赖字段被裁剪。
+
+**为什么要两条路**：`audioUrl` 是宿主认可字段（听歌房那套就在用），但它是否在入队/切歌时保留，
+只能在真机验证。解析器负责兜底，所以即使 `audioUrl` 被清空也能播。
+
+`readAudioMetadata` 内部是 `skipCovers: true`，只给 `{title, artist, album, duration, year, track, disk, genre}`，
+所以封面只能来自同目录图片或联网匹配（下一版）。
+
 ## 核验流水线
 
 ```

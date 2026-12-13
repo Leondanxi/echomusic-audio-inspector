@@ -6,12 +6,15 @@
  */
 
 import { Analyzer } from "./analyzer.js";
+import { Library } from "./library.js";
+import { LocalPlayer } from "./player.js";
 import { FfmpegLocator } from "./ffmpeg.js";
 import { VERDICT_LABEL } from "./screening.js";
 import { safeName, saveCsv, saveDataUrl } from "./exporter.js";
 import { formatBytes } from "./util.js";
 import { getVue, setVue } from "./ui/runtime.js";
 import { createInspectorPage } from "./ui/InspectorPage.jsx";
+import { createLibraryPage } from "./ui/LibraryPage.jsx";
 import { createSpectrumDialog } from "./ui/SpectrumDialog.jsx";
 
 let runtime = null;
@@ -45,6 +48,18 @@ export async function activate(ctx) {
   const vue = getVue();
 
   const ui = vue.reactive({
+    library: {
+      tab: "library",
+      folder: "",
+      tracks: [],
+      view: [],
+      keyword: "",
+      sort: "default",
+      playingKey: "",
+      busy: false,
+      progress: "",
+      error: "",
+    },
     inspector: {
       directory: null,
       files: [],
@@ -73,6 +88,9 @@ export async function activate(ctx) {
     return canvas;
   };
   const analyzer = new Analyzer({ ctx, ffmpeg, canvasFactory });
+  const library = new Library(ctx);
+  const player = new LocalPlayer(ctx, library);
+  const sourceRegistered = player.registerSource();
 
   // 只清"进行中"，错误要留着给用户看
   const finishSpectrum = () => {
@@ -112,8 +130,97 @@ export async function activate(ctx) {
     };
   };
 
+  const refreshView = () => {
+    ui.library.view = library.query({ keyword: ui.library.keyword, sort: ui.library.sort });
+  };
+
   const actions = {
+    // ---------- 曲库 ----------
     async pickFolder() {
+      try {
+        const res = await ctx.dialog.selectDirectory({ purpose: "选择本地音乐目录" });
+        if (!res || res.canceled) return;
+        const folder = (res.paths && res.paths[0]) || res.path || "";
+        if (!folder) return;
+        await actions.scanFolder(folder);
+      } catch (error) {
+        ui.library.error = error?.message || String(error);
+      }
+    },
+
+    async scanFolder(folder) {
+      ui.library.busy = true;
+      ui.library.error = "";
+      ui.library.progress = "扫描中…";
+      try {
+        const result = await library.scanFolder(folder, (msg) => {
+          ui.library.progress = msg;
+        });
+        ui.library.folder = folder;
+        ui.library.tracks = library.tracks;
+        refreshView();
+        ctx.toast?.success?.(`扫描完成：${result.total} 首`);
+      } catch (error) {
+        ui.library.error = error?.message || String(error);
+      } finally {
+        ui.library.busy = false;
+        ui.library.progress = "";
+      }
+    },
+
+    rescan() {
+      if (ui.library.folder) return actions.scanFolder(ui.library.folder);
+      return actions.pickFolder();
+    },
+
+    setKeyword(value) {
+      ui.library.keyword = String(value || "");
+      refreshView();
+    },
+
+    setSort(value) {
+      ui.library.sort = String(value || "default");
+      refreshView();
+    },
+
+    async playAt(index) {
+      const list = ui.library.view;
+      if (!list.length) return;
+      try {
+        const song = await player.play(list, index);
+        ui.library.playingKey = song.id;
+        // 诊断：宿主可能拒播，把真实状态告诉用户，而不是假装成功
+        const snap = player.snapshot();
+        if (snap.state === "error") ctx.toast?.warning?.("宿主播放失败，请查看控制台日志");
+        else ctx.toast?.info?.(`播放：${song.title}`);
+      } catch (error) {
+        ui.library.error = error?.message || String(error);
+        ctx.toast?.warning?.(error?.message || "播放失败");
+      }
+    },
+
+    async inspectTrack(track) {
+      ui.spectrum.open = true;
+      ui.spectrum.mode = "single";
+      ui.spectrum.loading = true;
+      ui.spectrum.result = null;
+      ui.spectrum.error = "";
+      ui.spectrum.progress = "准备中…";
+      try {
+        await ensureFfmpeg();
+        ui.spectrum.result = await analyzer.analyze(
+          { path: track.path, label: track.title || track.name },
+          progressTo(ui.spectrum),
+        );
+      } catch (error) {
+        ui.spectrum.error = error?.message || String(error);
+      } finally {
+        finishSpectrum();
+      }
+    },
+
+    // ---------- 核验（独立目录） ----------
+    async pickFolderLegacy() {
       ui.inspector.busy = true;
       ui.inspector.error = "";
       try {
@@ -243,16 +350,34 @@ export async function activate(ctx) {
 
   ctx.ui.addPage({
     id: "audio-inspector",
-    title: "音质核验",
+    title: "本地音乐",
     icon: "tabler:wave-sine",
     order: 61,
-    component: withErrorBoundary(createInspectorPage(deps), "核验页"),
+    component: withErrorBoundary(createLibraryPage(deps), "本地音乐页"),
     sidebar: { section: "plugins", sectionTitle: "插件", order: 61 },
   });
 
   ctx.ui.teleport(createSpectrumDialog(deps), { id: "echo-inspector-dialog" });
 
-  runtime = { ctx, ui, analyzer, ffmpeg, actions };
+  await library.load();
+  ui.library.tracks = library.tracks;
+  if (library.folders.length) ui.library.folder = library.folders[library.folders.length - 1];
+  refreshView();
+
+  // 播放状态跟随宿主：切歌/停止时更新高亮
+  const syncPlaying = () => {
+    const snap = player.snapshot();
+    ui.library.playingKey = snap.trackId ? String(snap.trackId) : "";
+  };
+  if (typeof ctx.events?.onTrackChange === "function") {
+    ctx.events.onTrackChange(syncPlaying);
+  }
+  if (typeof ctx.events?.onPlaybackStateChange === "function") {
+    ctx.events.onPlaybackStateChange(syncPlaying);
+  }
+  syncPlaying();
+
+  runtime = { ctx, ui, analyzer, ffmpeg, actions, library, player, refreshView };
   return runtime;
 }
 

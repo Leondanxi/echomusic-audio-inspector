@@ -1085,3 +1085,131 @@
   font-variant-numeric: tabular-nums;
   opacity: 0.55;
 }
+
+/* ---------- 本地音乐：tab / 工具条 / 曲目行 ---------- */
+.eai-tabs {
+  display: flex;
+  gap: 4px;
+  margin: 10px 0 12px;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.eai-tab {
+  padding: 7px 14px;
+  font-size: 12.5px;
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: inherit;
+  opacity: 0.62;
+  cursor: pointer;
+}
+
+.eai-tab:hover { opacity: 0.85; }
+
+.eai-tab.is-on {
+  opacity: 1;
+  font-weight: 600;
+  border-bottom-color: currentColor;
+}
+
+.eai-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.eai-search {
+  flex: 1 1 220px;
+  min-width: 160px;
+  padding: 7px 10px;
+  font-size: 12.5px;
+  color: inherit;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  border-radius: 8px;
+}
+
+.eai-search:focus {
+  outline: none;
+  border-color: color-mix(in srgb, currentColor 35%, transparent);
+}
+
+.eai-select {
+  padding: 7px 8px;
+  font-size: 12.5px;
+  color: inherit;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  border-radius: 8px;
+}
+
+.eai-row {
+  cursor: default;
+}
+
+.eai-row.is-playing {
+  background: color-mix(in srgb, #2f6feb 14%, transparent);
+}
+
+.eai-row-idx {
+  flex: 0 0 22px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.5;
+  font-size: 11px;
+}
+
+.eai-row.is-playing .eai-row-idx {
+  opacity: 1;
+  color: #2f6feb;
+}
+
+.eai-row-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.eai-row-main strong {
+  font-size: 12.5px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.eai-row-main em {
+  font-style: normal;
+  font-size: 11px;
+  opacity: 0.55;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.eai-row-tag {
+  flex: 0 0 auto;
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  opacity: 0.7;
+}
+
+.eai-row-ops {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 6px;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+.eai-row:hover .eai-row-ops,
+.eai-row.is-playing .eai-row-ops {
+  opacity: 1;
+}

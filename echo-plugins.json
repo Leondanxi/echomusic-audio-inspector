@@ -4,8 +4,8 @@
   "plugins": [
     {
       "id": "echo-audio-inspector",
-      "name": "音质核验",
-      "description": "对本地音频做频谱核验：自算 FFT 出频谱图与实测带宽，支持多文件同轴对比。只读，不下载。",
+      "name": "本地音乐",
+      "description": "本地曲库：扫描目录、读标签、播放（交给宿主播放器）并直接核验音质——频谱图、分频段能量与实测带宽。",
       "author": "Leondanxi",
       "path": "plugin",
       "repo": "https://github.com/Leondanxi/echomusic-audio-inspector",

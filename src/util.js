@@ -12,3 +12,10 @@ export function formatBytes(n) {
   }
   return `${x.toFixed(x >= 100 || i === 0 ? 0 : 1)} ${units[i]}`;
 }
+
+export function formatDuration(seconds) {
+  const s = Math.max(0, Math.round(Number(seconds) || 0));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${String(r).padStart(2, "0")}`;
+}

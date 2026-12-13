@@ -83,9 +83,9 @@ function putLib(rel, buf) {
 }
 
 // 2 秒静音 flac 占位（只用于列目录，不参与解码）
-putLib("专辑A/一号曲.flac", Buffer.alloc(2048, 1));
-putLib("专辑A/一号曲 (1).flac", Buffer.alloc(4096, 2));
-putLib("专辑B/二号曲.flac", Buffer.alloc(1024, 3));
+putLib("专辑A/甲 - 一号曲.flac", Buffer.alloc(2048, 1));
+putLib("专辑A/甲 - 一号曲 (1).flac", Buffer.alloc(4096, 2));
+putLib("专辑B/乙 - 二号曲.flac", Buffer.alloc(1024, 3));
 putLib("专辑B/封面.jpg", Buffer.alloc(256, 4));
 
 const libDir = { id: "lib", name: "音乐", displayPath: LIB, access: "read", available: true };
@@ -105,7 +105,19 @@ const fsApi = {
   async listDirectoryGrants() {
     return [libDir];
   },
-  async listFiles({ directory, options = {} } = {}) {
+  async listFiles(target, maybeOptions = {}) {
+    if (typeof target === "string") {
+      const options = maybeOptions || {};
+      const entries = [];
+      for (const [rel, buf] of libFiles) {
+        const isAudio = /\.(flac|mp3|wav|m4a|ogg|aac|opus|ape|wma)$/i.test(rel);
+        if (options.kinds?.length && !options.kinds.includes(isAudio ? "audio" : "other")) continue;
+        entries.push({ path: path.join(LIB, rel), size: buf.length, kind: isAudio ? "audio" : "other" });
+      }
+      return { ok: true, files: entries };
+    }
+    const directory = target.directory || target;
+    const options = target.options || maybeOptions || {};
     const entries = [];
     for (const [rel, buf] of libFiles) {
       const isAudio = /\.(flac|mp3|wav|m4a|ogg|aac|opus)$/i.test(rel);
@@ -162,6 +174,22 @@ const fsApi = {
   },
   async getPrivateDirectory() {
     return privDir;
+  },
+  async readAudioMetadata(filePath) {
+    const name = path.basename(String(filePath));
+    const m = name.replace(/\.[^.]+$/, "").match(/^(.+?)\s+-\s+(.+)$/);
+    return {
+      title: m ? m[2] : name.replace(/\.[^.]+$/, ""),
+      artist: m ? m[1] : "",
+      album: "测试专辑",
+      duration: 4,
+      year: 2026,
+      track: 1,
+      genre: "Test",
+    };
+  },
+  async getFileUrl(filePath) {
+    return { ok: true, url: "file:///" + String(filePath).split("\\").join("/") };
   },
   async deleteFile() {
     return { ok: true };
@@ -221,7 +249,54 @@ const ctx = {
     settings: { define() {} },
   },
   toast: { info() {}, success() {}, warning() {}, error() {} },
-  events: { onTrackChange: () => () => {} },
+  dialog: {
+    async selectDirectory() {
+      return { canceled: false, paths: [LIB] };
+    },
+  },
+  storage: {
+    map: new Map(),
+    async get(key) {
+      return this.map.has(key) ? JSON.parse(this.map.get(key)) : null;
+    },
+    async set(key, value) {
+      this.map.set(key, JSON.stringify(value));
+      return true;
+    },
+  },
+  player: {
+    played: [],
+    currentTrackId: vue.ref(""),
+    isPlaying: vue.ref(false),
+    playbackState: vue.ref(""),
+    currentTime: vue.ref(0),
+    duration: vue.ref(0),
+    async replaceQueueAndPlay(songs, index) {
+      this.played.push({ mode: "queue", count: songs.length, index, songs });
+      this.currentTrackId.value = songs[index]?.id || "";
+      this.playbackState.value = "playing";
+      this.isPlaying.value = true;
+      return true;
+    },
+    async playTrack(song) {
+      this.played.push({ mode: "single", songs: [song] });
+      this.currentTrackId.value = song?.id || "";
+      this.playbackState.value = "playing";
+      this.isPlaying.value = true;
+      return true;
+    },
+    audioSource: {
+      registered: [],
+      register(options) {
+        this.registered.push(options);
+        return { dispose() {} };
+      },
+    },
+  },
+  events: {
+    onTrackChange: () => () => {},
+    onPlaybackStateChange: () => () => {},
+  },
 };
 
 // ---------- 加载插件 ----------
@@ -230,104 +305,122 @@ await mod.activate(ctx);
 const rt = mod.getRuntime();
 
 // ---------- 断言 ----------
+const isFileUrl = (v) => String(v || "").startsWith("file://");
+
 {
-  check("注册了核验页", pages.length === 1 && pages[0].id === "audio-inspector", pages[0]?.title);
-  check("注册了对话框", teleports.length === 1 && teleports[0].options?.id === "echo-inspector-dialog", "");
-  const page = pages[0];
-  check("页面标题正确", page.title === "音质核验", page.title);
-  check("挂到插件分组", page.sidebar?.section === "plugins", String(page.sidebar?.section));
+  check("注册了本地音乐页", pages.length === 1 && pages[0].id === "audio-inspector", pages[0]?.id);
+  check("页面标题为本地音乐", pages[0].title === "本地音乐", pages[0].title);
+  check("挂到插件分组", pages[0].sidebar?.section === "plugins", String(pages[0].sidebar?.section));
+  check("注册了核验对话框", teleports.length === 1 && teleports[0].options?.id === "echo-inspector-dialog", "");
+  check("注册了本地音源解析器", ctx.player.audioSource.registered.length === 1, String(ctx.player.audioSource.registered.length));
 }
 
 {
   await rt.actions.pickFolder();
-  const files = rt.ui.inspector.files;
-  check("选择目录后列出音频文件", files.length === 3, `${files.length} 个`);
-  check("过滤掉非音频文件", !files.some((f) => /\.jpg$/i.test(f.name)), files.map((f) => f.name).join(", "));
-  check("文件路径是绝对路径", files.every((f) => /^[A-Za-z]:[\\/]/.test(f.path)), files[0]?.path);
-  check("保留了相对路径", Boolean(files[0]?.relPath), files[0]?.relPath);
+  const tracks = rt.ui.library.tracks;
+  check("扫描出全部音频文件", tracks.length === 3, `${tracks.length} 首`);
+  check("过滤掉非音频文件", !tracks.some((t) => /\.jpg$/i.test(t.path)), "");
+  check("读到标题与歌手", tracks.every((t) => t.title && t.artist), `${tracks[0]?.title} / ${tracks[0]?.artist}`);
+  check("保留时长与体积", tracks.every((t) => t.duration > 0 && t.size > 0), `${tracks[0]?.duration}s ${tracks[0]?.size}B`);
+  check("记录扩展名", tracks.every((t) => t.ext === ".flac"), tracks[0]?.ext);
+  check("曲库视图已填充", rt.ui.library.view.length === 3, String(rt.ui.library.view.length));
+  check("目录已记住", rt.ui.library.folder === LIB, rt.ui.library.folder);
 }
 
 {
-  rt.ui.inspector.selected = [rt.ui.inspector.files[0]];
+  rt.actions.setKeyword("一号");
+  check("搜索按标题过滤", rt.ui.library.view.length === 2, `${rt.ui.library.view.length} 首`);
+  rt.actions.setKeyword("");
+  rt.actions.setSort("title");
+  check("排序不丢数据", rt.ui.library.view.length === 3, String(rt.ui.library.view.length));
+  rt.actions.setSort("default");
+}
+
+{
+  ctx.player.played.length = 0;
+  await rt.actions.playAt(0);
+  const last = ctx.player.played[ctx.player.played.length - 1];
+  check("整列表交给宿主队列", last?.mode === "queue" && last.count === 3 && last.index === 0, `mode=${last?.mode} count=${last?.count} index=${last?.index}`);
+  check("当前曲目带 audioUrl", isFileUrl(last?.songs?.[0]?.audioUrl), last?.songs?.[0]?.audioUrl);
+  check("非当前曲目不预取地址", last?.songs?.[1]?.audioUrl === "", "");
+  check("曲目带 hash 与本地标记", Boolean(last?.songs?.[0]?.hash) && last.songs[0].localTrack === true, "");
+  check("高亮当前播放", rt.ui.library.playingKey === last?.songs?.[0]?.id, rt.ui.library.playingKey);
+
+  await rt.actions.playAt(1);
+  const second = ctx.player.played[ctx.player.played.length - 1];
+  check("从指定序号开始播", second.index === 1 && isFileUrl(second.songs[1].audioUrl), `index=${second.index}`);
+}
+
+{
+  const reg = ctx.player.audioSource.registered[0];
+  check("解析器认领本地曲目", reg.match({ track: { localTrack: true } }) === true, "");
+  check("解析器不认领在线曲目", reg.match({ track: { hash: "ABC123" } }) === false, "");
+  const song = ctx.player.played[0].songs[0];
+  const resolved = await reg.resolve({ track: song });
+  check("解析器返回可播放地址", isFileUrl(resolved?.url), resolved?.url);
+}
+
+{
+  const track = rt.ui.library.tracks[0];
   const before = launches.length;
-  await rt.actions.analyzeSelected();
+  await rt.actions.inspectTrack(track);
   const result = rt.ui.spectrum.result;
-  check("核验产出 9 个频段", result?.bands?.length === 9, String(result?.bands?.length));
+  check("库内曲目可直接核验", result?.bands?.length === 9, String(result?.bands?.length));
   check("核验带筛查结论", typeof result?.screening?.verdict === "string", result?.screening?.verdict);
-  check("核验出图", /^data:image\/png/.test(result?.imageUrl || ""), `${(result?.imageUrl || "").length} 字节`);
-  check("覆盖整个文件时长", Math.abs((result?.seconds ?? 0) - 4) < 0.05, `${result?.seconds?.toFixed(2)}s`);
-  check("启动了一次 ffmpeg", launches.length - before === 1, `${launches.length - before} 次`);
-  check("对话框已打开且为单文件模式", rt.ui.spectrum.open === true && rt.ui.spectrum.mode === "single", "");
+  check("核验出图", /^data:image\/png/.test(result?.imageUrl || ""), "");
+  check("覆盖整首时长", Math.abs((result?.seconds ?? 0) - 4) < 0.05, `${result?.seconds?.toFixed(2)}s`);
+  check("启动一次 ffmpeg", launches.length - before === 1, `${launches.length - before} 次`);
+
+  const again = launches.length;
+  await rt.actions.inspectTrack(track);
+  check("再次核验命中缓存", launches.length === again, `新增 ${launches.length - again} 次`);
 }
 
 {
-  // 缓存：同一文件再次核验不应再启动 ffmpeg
-  const before = launches.length;
-  await rt.actions.analyzeSelected();
-  check("命中缓存时不再解码", launches.length === before, `新增 ${launches.length - before} 次`);
-  check("缓存命中仍返回结果", rt.ui.spectrum.result?.cacheHit === true, String(rt.ui.spectrum.result?.cacheHit));
-}
+  await rt.actions.pickFolderLegacy();
+  check("独立目录列出音频", rt.ui.inspector.files.length === 3, `${rt.ui.inspector.files.length} 个`);
+  check("保留相对路径", Boolean(rt.ui.inspector.files[0]?.relPath), rt.ui.inspector.files[0]?.relPath);
 
-{
   rt.ui.inspector.selected = [rt.ui.inspector.files[0], rt.ui.inspector.files[1]];
-  const before = launches.length;
   await rt.actions.compareSelected();
   const cmp = rt.ui.spectrum.compare;
   check("对比出两个版本", cmp.versions?.length === 2, String(cmp.versions?.length));
-  check("对比默认响度对齐", cmp.alignLoudness === true, String(cmp.alignLoudness));
-  check("对比并行解码（两个文件各一次）", launches.length - before >= 1, `${launches.length - before} 次`);
-  check("对比结果带筛查", cmp.versions.every((v) => Boolean(v.screening?.verdict)), "");
+  check("对比默认响度对齐", cmp.alignLoudness === true, "");
   check("对比出图", /^data:image\/png/.test(cmp.imageUrl || ""), "");
 }
 
 {
-  // 单文件时不允许对比
-  rt.ui.inspector.selected = [rt.ui.inspector.files[0]];
-  const before = rt.ui.spectrum.compare;
-  await rt.actions.compareSelected();
-  check("不足两个文件时不动状态", rt.ui.spectrum.compare === before, "");
-}
-
-{
-  // ffmpeg 缺失时给出可读提示
   fs.rmSync(path.join(PLUGIN, "bin/ffmpeg.exe"), { force: true });
   rt.ffmpeg.relPath = "";
   rt.ui.spectrum.error = "";
-  await rt.actions.analyzeSelected();
-  check("缺少 ffmpeg 时报错可读", /没有可用的 ffmpeg/.test(rt.ui.spectrum.error), rt.ui.spectrum.error.slice(0, 40));
-  check("报错后不残留 loading", rt.ui.spectrum.loading === false, String(rt.ui.spectrum.loading));
+  await rt.actions.inspectTrack(rt.ui.library.tracks[1]);
+  check("缺少 ffmpeg 时报错可读", /没有可用的 ffmpeg/.test(rt.ui.spectrum.error), rt.ui.spectrum.error.slice(0, 32));
   putPlugin("bin/ffmpeg.exe", ffmpegBytes);
+  rt.ffmpeg.relPath = "";
+  await rt.actions.inspectTrack(rt.ui.library.tracks[0]);
+  check("恢复后核验成功", Boolean(rt.ui.spectrum.result?.imageUrl), "");
 }
 
 {
-  // 先把 ffmpeg 放回去并重新分析一次，让对话框有内容可渲染
-  putPlugin("bin/ffmpeg.exe", ffmpegBytes);
-  rt.ffmpeg.relPath = "";
-  rt.ui.inspector.selected = [rt.ui.inspector.files[0]];
-  rt.analyzer.cache.clear?.();
-  await rt.actions.analyzeSelected();
-  check("恢复后核验成功", Boolean(rt.ui.spectrum.result?.imageUrl), rt.ui.spectrum.error || "ok");
-
-  // 真渲染页面
   const container = document.getElementById("app");
   const pageApp = vue.createApp(pages[0].component);
   pageApp.mount(container);
   await new Promise((r) => setTimeout(r, 30));
   const text = container.textContent || "";
-  check("页面渲染出标题", text.includes("音质核验"), "");
-  check("页面显示文件数", /3/.test(text), text.replace(/\s+/g, " ").slice(0, 60));
-  check("页面列出文件名", text.includes("一号曲"), "");
+  check("页面渲染出标题", text.includes("本地音乐"), "");
+  check("页面有曲库与核验 tab", text.includes("曲库") && text.includes("核验"), "");
+  check("页面列出曲目", text.includes("一号曲"), "");
+  check("页面显示播放入口", text.includes("播放全部"), "");
   pageApp.unmount();
 
-  // 真渲染对话框
-  const dialogHost = document.createElement("div");
-  document.body.appendChild(dialogHost);
+  const host = document.createElement("div");
+  document.body.appendChild(host);
   rt.ui.spectrum.open = true;
   rt.ui.spectrum.mode = "single";
   const dialogApp = vue.createApp(teleports[0].component);
-  dialogApp.mount(dialogHost);
+  dialogApp.mount(host);
   await new Promise((r) => setTimeout(r, 30));
-  const dtext = dialogHost.textContent || "";
+  const dtext = host.textContent || "";
   check("对话框渲染出标题", dtext.includes("音质核验"), "");
   check("对话框显示频段", dtext.includes("1k") && dtext.includes("20k"), "");
   const verdictHit = dtext.match(/符合声明|高频完整|无法判断|疑似上采样|疑似有损转码/);

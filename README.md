@@ -1,10 +1,10 @@
-# 音质核验
+# 本地音乐
 
-EchoMusic 插件。对你**本地的音频文件**做频谱核验：解码后自己算 FFT，给出频谱图、分频段能量、实测带宽与筛查结论，并支持把多个文件画进同一坐标系对比。
+EchoMusic 插件。把本地音乐变成一个能播放的曲库，并对它们做频谱核验：解码后自己算 FFT，给出频谱图、分频段能量、实测带宽与筛查结论。
 
-只读：不取流、不下载、不写文件。
+**播放交给宿主播放器**——队列、进度、歌词页、快捷键全部复用 EchoMusic 自己那一套，不是插件里另造一个播放器。
 
-![version](https://img.shields.io/badge/version-1.0.0-blue)
+![version](https://img.shields.io/badge/version-2.0.0-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platform](https://img.shields.io/badge/platform-Windows-lightgrey)
 
@@ -20,9 +20,18 @@ EchoMusic 插件。对你**本地的音频文件**做频谱核验：解码后自
 
 ## 功能
 
-- 选一个音乐目录，列出其中的音频文件（递归 3 层，最多 2000 个）
-- 单文件核验：频谱图 + 9 个频段能量 + 声明规格 + 筛查结论
-- 多文件对比：同一频率轴、同一 dB 基准，默认按响度对齐，表格给出带宽与高频落差
+**曲库**
+
+- 选一个音乐目录，递归扫描音频文件（最多 5000 个），读取标签写入本地索引
+- 列表支持搜索（标题/歌手/专辑）、排序（专辑曲序 / 标题 / 歌手 / 时长 / 体积）
+- 点一首或「播放全部」→ 交给宿主播放器，当前曲目高亮跟随宿主
+- 标签缺失时用「歌手 - 标题」文件名兜底
+
+**核验**
+
+- 曲库里每一行都能直接核验；独立「核验」标签页可对任意目录做批量核验
+- 单文件：频谱图 + 9 个频段能量 + 声明规格 + 筛查结论
+- 多文件对比：同一频率轴、同一 dB 基准，默认按响度对齐
 - 导出：频谱图 PNG、对比 CSV
 - 结果缓存：同一文件再次核验跳过解码
 
@@ -38,7 +47,7 @@ EchoMusic 插件。对你**本地的音频文件**做频谱核验：解码后自
    https://github.com/Leondanxi/echomusic-audio-inspector
    ```
 
-2. 在在线插件列表里找到「音质核验」，点安装。
+2. 在在线插件列表里找到「本地音乐」，点安装。
 3. 还需要一个 `ffmpeg.exe`：下载 [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases) 的 **essentials** 包，把其中的 `ffmpeg.exe` 放进插件目录的 `bin\` 子目录。
 4. 重启 EchoMusic，在插件管理里启用。
 
@@ -70,11 +79,11 @@ EchoMusic 插件。对你**本地的音频文件**做频谱核验：解码后自
 
 ## 使用
 
-1. 侧栏进入「音质核验」，点「选择文件夹」并授权一个音乐目录（**只读**授权）。
-2. 在文件列表里勾选一个文件 → 「核验选中」；勾选两个以上 → 「对比选中」。
-3. 结果窗口可以「导出图片」或「导出 CSV」。
+1. 侧栏进入「本地音乐」，点「选择文件夹」选一个音乐目录。
+2. 扫描完成后曲库列表就出来了：点「播放」把这首歌塞进宿主播放器，点「播放全部」把整个列表排进队列。
+3. 每行的「核验」直接对该文件出频谱；「核验」标签页支持多选对比与导出。
 
-目录里的文件按音频扩展名筛选，非音频文件不会出现在列表里。
+扫描只读目录、只读标签，不会修改你的音乐文件。
 
 ---
 
@@ -111,11 +120,24 @@ EchoMusic 插件。对你**本地的音频文件**做频谱核验：解码后自
 
 ```bash
 npm install
-npm run verify     # 构建 + 31 项断言
+npm run verify     # 构建 + 43 项断言
 ```
 
 `build.mjs` 产出 `dist-plugin/`（手动安装用）与 `plugin/`（插件源在线安装直接读取）。
 `harness.mjs` 模拟宿主：假文件系统（忠实实现宿主的路径语义）、假 ffmpeg（按参数产出合成 PCM 与 `-progress`）、jsdom 渲染真实页面与对话框。
+
+### 本地播放是怎么实现的
+
+宿主对「可播放曲目」的判定是 **hash 或 audioUrl 非空**，所以路径是：
+
+```
+本地文件 → ctx.fs.getFileUrl() → 可播放 URL
+        → 写入 Song.audioUrl → ctx.player.replaceQueueAndPlay()
+```
+
+同时注册了一个 `audioSource` 解析器按 `hash` 兜底返回同一个 URL——宿主任何阶段要地址都能拿到，不依赖 audioUrl 是否被保留。
+
+`readAudioMetadata` 只返回标题/歌手/专辑/时长/年/曲序/流派，**不含封面**（宿主内部 `skipCovers`）。封面匹配留到下一版。
 
 技术细节见 [docs/development.md](docs/development.md)，参与开发见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
