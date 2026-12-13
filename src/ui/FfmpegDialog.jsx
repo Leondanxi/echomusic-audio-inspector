@@ -8,10 +8,11 @@
 import { getVue, h } from "./runtime.js";
 
 /**
- * Windows 构建来源。BtbN/FFmpeg-Builds 是 FFmpeg 官方 download 页列出的分发之一，
- * 由 FFmpeg 团队成员维护；在 GitHub 上可以直接看到 star、提交记录与构建产物，比只给一个网盘式域名更可核验。
+ * Windows 构建来源。FFmpeg-Builds 是 FFmpeg 官方 download 页列出的分发之一，
+ * 由 FFmpeg 团队成员维护；GitHub 上能看到 star、提交记录与构建产物，比网盘式域名更可核验。
+ * 用组织地址：旧的 BtbN/FFmpeg-Builds 会 301 跳到这里。
  */
-export const FFMPEG_DOWNLOAD_URL = "https://github.com/BtbN/FFmpeg-Builds/releases";
+export const FFMPEG_DOWNLOAD_URL = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases";
 /** 官方下载页：用来说明上面的地址与 ffmpeg 官方的关系 */
 export const FFMPEG_OFFICIAL_URL = "https://ffmpeg.org/download.html";
 

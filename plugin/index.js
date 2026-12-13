@@ -31,6 +31,281 @@ var require_browser = __commonJS({
   }
 });
 
+// node_modules/tiny-pinyin/dist/dict.js
+var require_dict = __commonJS({
+  "node_modules/tiny-pinyin/dist/dict.js"(exports, module) {
+    "use strict";
+    var UNIHANS = ["阿", "哎", "安", "肮", "凹", "八", "挀", "扳", "邦", "勹", "陂", "奔", "伻", "屄", "边", "灬", "憋", "汃", "冫", "癶", "峬", "嚓", "偲", "参", "仓", "撡", "冊", "嵾", "曽", "叉", "芆", "辿", "伥", "抄", "车", "抻", "阷", "吃", "充", "抽", "出", "欻", "揣", "巛", "刅", "吹", "旾", "逴", "呲", "匆", "凑", "粗", "汆", "崔", "邨", "搓", "咑", "呆", "丹", "当", "刀", "嘚", "扥", "灯", "氐", "甸", "刁", "爹", "丁", "丟", "东", "吺", "厾", "耑", "垖", "吨", "多", "妸", "诶", "奀", "鞥", "儿", "发", "帆", "匚", "飞", "分", "丰", "覅", "仏", "紑", "夫", "旮", "侅", "甘", "冈", "皋", "戈", "给", "根", "刯", "工", "勾", "估", "瓜", "乖", "关", "光", "归", "丨", "呙", "哈", "咍", "佄", "夯", "茠", "诃", "黒", "拫", "亨", "噷", "叿", "齁", "乎", "花", "怀", "欢", "巟", "灰", "昏", "吙", "丌", "加", "戋", "江", "艽", "阶", "巾", "坕", "冂", "丩", "凥", "姢", "噘", "军", "咔", "开", "刊", "忼", "尻", "匼", "肎", "劥", "空", "抠", "扝", "夸", "蒯", "宽", "匡", "亏", "坤", "扩", "垃", "来", "兰", "啷", "捞", "肋", "勒", "崚", "哩", "俩", "奁", "良", "撩", "毟", "拎", "伶", "溜", "囖", "龙", "瞜", "噜", "驴", "娈", "掠", "抡", "罗", "呣", "妈", "埋", "嫚", "牤", "猫", "么", "呅", "门", "甿", "咪", "宀", "喵", "乜", "民", "名", "谬", "摸", "哞", "毪", "嗯", "拏", "腉", "囡", "囔", "孬", "疒", "娞", "恁", "能", "妮", "拈", "娘", "鸟", "捏", "囜", "宁", "妞", "农", "羺", "奴", "女", "奻", "疟", "黁", "挪", "喔", "讴", "妑", "拍", "眅", "乓", "抛", "呸", "喷", "匉", "丕", "囨", "剽", "氕", "姘", "乒", "钋", "剖", "仆", "七", "掐", "千", "呛", "悄", "癿", "亲", "靑", "卭", "丘", "区", "峑", "缺", "夋", "呥", "穣", "娆", "惹", "人", "扔", "日", "茸", "厹", "邚", "挼", "堧", "婑", "瞤", "捼", "仨", "毢", "三", "桒", "掻", "閪", "森", "僧", "杀", "筛", "山", "伤", "弰", "奢", "申", "升", "尸", "収", "书", "刷", "衰", "闩", "双", "脽", "吮", "说", "厶", "忪", "捜", "苏", "狻", "夊", "孙", "唆", "他", "囼", "坍", "汤", "夲", "忑", "熥", "剔", "天", "旫", "帖", "厅", "囲", "偷", "凸", "湍", "推", "吞", "乇", "穵", "歪", "弯", "尣", "危", "昷", "翁", "挝", "乌", "夕", "虲", "仙", "乡", "灱", "些", "心", "星", "凶", "休", "吁", "吅", "削", "坃", "丫", "恹", "央", "幺", "倻", "一", "囙", "应", "哟", "佣", "优", "扜", "囦", "曰", "晕", "帀", "災", "兂", "匨", "傮", "则", "贼", "怎", "増", "扎", "捚", "沾", "张", "佋", "蜇", "贞", "争", "之", "中", "州", "朱", "抓", "拽", "专", "妆", "隹", "宒", "卓", "乲", "宗", "邹", "租", "钻", "厜", "尊", "昨", "兙"];
+    var PINYINS = ["A", "AI", "AN", "ANG", "AO", "BA", "BAI", "BAN", "BANG", "BAO", "BEI", "BEN", "BENG", "BI", "BIAN", "BIAO", "BIE", "BIN", "BING", "BO", "BU", "CA", "CAI", "CAN", "CANG", "CAO", "CE", "CEN", "CENG", "CHA", "CHAI", "CHAN", "CHANG", "CHAO", "CHE", "CHEN", "CHENG", "CHI", "CHONG", "CHOU", "CHU", "CHUA", "CHUAI", "CHUAN", "CHUANG", "CHUI", "CHUN", "CHUO", "CI", "CONG", "COU", "CU", "CUAN", "CUI", "CUN", "CUO", "DA", "DAI", "DAN", "DANG", "DAO", "DE", "DEN", "DENG", "DI", "DIAN", "DIAO", "DIE", "DING", "DIU", "DONG", "DOU", "DU", "DUAN", "DUI", "DUN", "DUO", "E", "EI", "EN", "ENG", "ER", "FA", "FAN", "FANG", "FEI", "FEN", "FENG", "FIAO", "FO", "FOU", "FU", "GA", "GAI", "GAN", "GANG", "GAO", "GE", "GEI", "GEN", "GENG", "GONG", "GOU", "GU", "GUA", "GUAI", "GUAN", "GUANG", "GUI", "GUN", "GUO", "HA", "HAI", "HAN", "HANG", "HAO", "HE", "HEI", "HEN", "HENG", "HM", "HONG", "HOU", "HU", "HUA", "HUAI", "HUAN", "HUANG", "HUI", "HUN", "HUO", "JI", "JIA", "JIAN", "JIANG", "JIAO", "JIE", "JIN", "JING", "JIONG", "JIU", "JU", "JUAN", "JUE", "JUN", "KA", "KAI", "KAN", "KANG", "KAO", "KE", "KEN", "KENG", "KONG", "KOU", "KU", "KUA", "KUAI", "KUAN", "KUANG", "KUI", "KUN", "KUO", "LA", "LAI", "LAN", "LANG", "LAO", "LE", "LEI", "LENG", "LI", "LIA", "LIAN", "LIANG", "LIAO", "LIE", "LIN", "LING", "LIU", "LO", "LONG", "LOU", "LU", "LV", "LUAN", "LVE", "LUN", "LUO", "M", "MA", "MAI", "MAN", "MANG", "MAO", "ME", "MEI", "MEN", "MENG", "MI", "MIAN", "MIAO", "MIE", "MIN", "MING", "MIU", "MO", "MOU", "MU", "N", "NA", "NAI", "NAN", "NANG", "NAO", "NE", "NEI", "NEN", "NENG", "NI", "NIAN", "NIANG", "NIAO", "NIE", "NIN", "NING", "NIU", "NONG", "NOU", "NU", "NV", "NUAN", "NVE", "NUN", "NUO", "O", "OU", "PA", "PAI", "PAN", "PANG", "PAO", "PEI", "PEN", "PENG", "PI", "PIAN", "PIAO", "PIE", "PIN", "PING", "PO", "POU", "PU", "QI", "QIA", "QIAN", "QIANG", "QIAO", "QIE", "QIN", "QING", "QIONG", "QIU", "QU", "QUAN", "QUE", "QUN", "RAN", "RANG", "RAO", "RE", "REN", "RENG", "RI", "RONG", "ROU", "RU", "RUA", "RUAN", "RUI", "RUN", "RUO", "SA", "SAI", "SAN", "SANG", "SAO", "SE", "SEN", "SENG", "SHA", "SHAI", "SHAN", "SHANG", "SHAO", "SHE", "SHEN", "SHENG", "SHI", "SHOU", "SHU", "SHUA", "SHUAI", "SHUAN", "SHUANG", "SHUI", "SHUN", "SHUO", "SI", "SONG", "SOU", "SU", "SUAN", "SUI", "SUN", "SUO", "TA", "TAI", "TAN", "TANG", "TAO", "TE", "TENG", "TI", "TIAN", "TIAO", "TIE", "TING", "TONG", "TOU", "TU", "TUAN", "TUI", "TUN", "TUO", "WA", "WAI", "WAN", "WANG", "WEI", "WEN", "WENG", "WO", "WU", "XI", "XIA", "XIAN", "XIANG", "XIAO", "XIE", "XIN", "XING", "XIONG", "XIU", "XU", "XUAN", "XUE", "XUN", "YA", "YAN", "YANG", "YAO", "YE", "YI", "YIN", "YING", "YO", "YONG", "YOU", "YU", "YUAN", "YUE", "YUN", "ZA", "ZAI", "ZAN", "ZANG", "ZAO", "ZE", "ZEI", "ZEN", "ZENG", "ZHA", "ZHAI", "ZHAN", "ZHANG", "ZHAO", "ZHE", "ZHEN", "ZHENG", "ZHI", "ZHONG", "ZHOU", "ZHU", "ZHUA", "ZHUAI", "ZHUAN", "ZHUANG", "ZHUI", "ZHUN", "ZHUO", "ZI", "ZONG", "ZOU", "ZU", "ZUAN", "ZUI", "ZUN", "ZUO", ""];
+    var EXCEPTIONS = {
+      "曾": "ZENG",
+      // CENG 曾
+      "沈": "SHEN",
+      // CHEN 沈
+      "嗲": "DIA",
+      // DIE 嗲
+      "碡": "ZHOU",
+      // DU 碡
+      "聒": "GUO",
+      // GUA 聒
+      "炔": "QUE",
+      // GUI 炔
+      "蚵": "KE",
+      // HE 蚵
+      "砉": "HUA",
+      // HUO 砉
+      "嬤": "MO",
+      // MA 嬤
+      "嬷": "MO",
+      // MA 嬷
+      "蹒": "PAN",
+      // MAN 蹒
+      "蹊": "XI",
+      // QI 蹊
+      "丬": "PAN",
+      // QIANG 丬
+      "霰": "XIAN",
+      // SAN 霰
+      "莘": "XIN",
+      // SHEN 莘
+      "豉": "CHI",
+      // SHI 豉
+      "饧": "XING",
+      // TANG 饧
+      "筠": "JUN",
+      // YUN 筠
+      "长": "CHANG",
+      // ZHANG 长
+      "帧": "ZHEN",
+      // ZHENG 帧
+      "峙": "SHI",
+      // ZHI 峙
+      "郍": "NA",
+      "芎": "XIONG",
+      "谁": "SHUI"
+    };
+    module.exports = {
+      PINYINS,
+      UNIHANS,
+      EXCEPTIONS
+    };
+  }
+});
+
+// node_modules/tiny-pinyin/dist/core.js
+var require_core = __commonJS({
+  "node_modules/tiny-pinyin/dist/core.js"(exports, module) {
+    "use strict";
+    var _typeof = typeof Symbol === "function" && typeof Symbol.iterator === "symbol" ? function(obj) {
+      return typeof obj;
+    } : function(obj) {
+      return obj && typeof Symbol === "function" && obj.constructor === Symbol && obj !== Symbol.prototype ? "symbol" : typeof obj;
+    };
+    var DICT = require_dict();
+    var FIRST_PINYIN_UNIHAN = "阿";
+    var LAST_PINYIN_UNIHAN = "鿿";
+    var LATIN = 1;
+    var PINYIN = 2;
+    var UNKNOWN = 3;
+    var supported = null;
+    var COLLATOR = void 0;
+    function patchDict(patchers) {
+      if (!patchers) return;
+      if (typeof patchers === "function") {
+        patchers = [patchers];
+      }
+      if (patchers.forEach) {
+        patchers.forEach(function(p) {
+          typeof p === "function" && p(DICT);
+        });
+      }
+    }
+    function isSupported2(force) {
+      if (!force && supported !== null) {
+        return supported;
+      }
+      if ((typeof Intl === "undefined" ? "undefined" : _typeof(Intl)) === "object" && Intl.Collator) {
+        COLLATOR = new Intl.Collator(["zh-Hans-CN", "zh-CN"]);
+        supported = Intl.Collator.supportedLocalesOf(["zh-CN"]).length === 1;
+      } else {
+        supported = false;
+      }
+      return supported;
+    }
+    function genToken(ch) {
+      var UNIHANS = DICT.UNIHANS;
+      var PINYINS = DICT.PINYINS;
+      var EXCEPTIONS = DICT.EXCEPTIONS;
+      var token = {
+        source: ch
+        // First check EXCEPTIONS map, then search with UNIHANS table.
+      };
+      if (ch in EXCEPTIONS) {
+        token.type = PINYIN;
+        token.target = EXCEPTIONS[ch];
+        return token;
+      }
+      var offset = -1;
+      var cmp = void 0;
+      if (ch.charCodeAt(0) < 256) {
+        token.type = LATIN;
+        token.target = ch;
+        return token;
+      } else {
+        cmp = COLLATOR.compare(ch, FIRST_PINYIN_UNIHAN);
+        if (cmp < 0) {
+          token.type = UNKNOWN;
+          token.target = ch;
+          return token;
+        } else if (cmp === 0) {
+          token.type = PINYIN;
+          offset = 0;
+        } else {
+          cmp = COLLATOR.compare(ch, LAST_PINYIN_UNIHAN);
+          if (cmp > 0) {
+            token.type = UNKNOWN;
+            token.target = ch;
+            return token;
+          } else if (cmp === 0) {
+            token.type = PINYIN;
+            offset = UNIHANS.length - 1;
+          }
+        }
+      }
+      token.type = PINYIN;
+      if (offset < 0) {
+        var begin = 0;
+        var end = UNIHANS.length - 1;
+        while (begin <= end) {
+          offset = ~~((begin + end) / 2);
+          var unihan = UNIHANS[offset];
+          cmp = COLLATOR.compare(ch, unihan);
+          if (cmp === 0) {
+            break;
+          } else if (cmp > 0) {
+            begin = offset + 1;
+          } else {
+            end = offset - 1;
+          }
+        }
+      }
+      if (cmp < 0) {
+        offset--;
+      }
+      token.target = PINYINS[offset];
+      if (!token.target) {
+        token.type = UNKNOWN;
+        token.target = token.source;
+      }
+      return token;
+    }
+    function parse2(str) {
+      if (typeof str !== "string") {
+        throw new Error("argument should be string.");
+      }
+      if (!isSupported2()) {
+        throw new Error("not support Intl or zh-CN language.");
+      }
+      return str.split("").map(function(v) {
+        return genToken(v);
+      });
+    }
+    module.exports = {
+      isSupported: isSupported2,
+      parse: parse2,
+      patchDict,
+      genToken,
+      // inner usage
+      convertToPinyin: function convertToPinyin(str, separator, lowerCase) {
+        return parse2(str).map(function(v) {
+          if (lowerCase && v.type === PINYIN) {
+            return v.target.toLowerCase();
+          }
+          return v.target;
+        }).join(separator || "");
+      }
+    };
+  }
+});
+
+// node_modules/tiny-pinyin/dist/patchers/56l.js
+var require_l = __commonJS({
+  "node_modules/tiny-pinyin/dist/patchers/56l.js"(exports, module) {
+    "use strict";
+    exports = module.exports = function patcher(DICT) {
+      DICT.EXCEPTIONS = {
+        "嗲": "DIA",
+        // DIE 嗲
+        "碡": "ZHOU",
+        // DU 碡
+        "聒": "GUO",
+        // GUA 聒
+        "炔": "QUE",
+        // GUI 炔
+        "蚵": "KE",
+        // HE 蚵
+        "砉": "HUA",
+        // HUO 砉
+        "嬷": "MO",
+        // MA 嬷 新增
+        "蹊": "XI",
+        // QI 蹊
+        "丬": "PAN",
+        // QIANG 丬
+        "霰": "XIAN",
+        // SAN 霰
+        "豉": "CHI",
+        // SHI 豉
+        "饧": "XING",
+        // TANG 饧
+        "帧": "ZHEN",
+        // ZHENG 帧
+        "芎": "XIONG",
+        // 芎
+        "谁": "SHUI",
+        // 谁
+        "钶": "KE"
+        // 钶
+        // Update UNIHANS dict.
+      };
+      DICT.UNIHANS[91] = "伕";
+      DICT.UNIHANS[347] = "仚";
+      DICT.UNIHANS[393] = "诌";
+      DICT.UNIHANS[39] = "婤";
+      DICT.UNIHANS[50] = "腠";
+      DICT.UNIHANS[369] = "攸";
+      DICT.UNIHANS[123] = "乯";
+      DICT.UNIHANS[171] = "刕";
+      DICT.UNIHANS[102] = "佝";
+      DICT.UNIHANS[126] = "犿";
+      DICT.UNIHANS[176] = "列";
+      DICT.UNIHANS[178] = "刢";
+      DICT.UNIHANS[252] = "娝";
+      DICT.UNIHANS[330] = "偸";
+    };
+    exports.shouldPatch = function shouldPatch(toToken) {
+      if (typeof toToken !== "function") return false;
+      if (toToken("伕").target === "FOU" && toToken("仚").target === "XIA" && toToken("诌").target === "ZHONG" && toToken("婤").target === "CHONG" && toToken("腠").target === "CONG" && toToken("攸").target === "YONG" && toToken("乯").target === "HOU" && toToken("刕").target === "LENG" && toToken("佝").target === "GONG" && toToken("犿").target === "HUAI" && toToken("列").target === "LIAO" && toToken("刢").target === "LIN" && toToken("钶").target === "E") {
+        return true;
+      }
+      return false;
+    };
+  }
+});
+
+// node_modules/tiny-pinyin/dist/index.js
+var require_dist = __commonJS({
+  "node_modules/tiny-pinyin/dist/index.js"(exports, module) {
+    "use strict";
+    var pinyin = require_core();
+    var patcher56L = require_l();
+    if (pinyin.isSupported() && patcher56L.shouldPatch(pinyin.genToken)) {
+      pinyin.patchDict(patcher56L);
+    }
+    module.exports = pinyin;
+  }
+});
+
 // src/dsp.js
 function fft(re, im) {
   const n = re.length;
@@ -4684,6 +4959,29 @@ var Analyzer = class {
 };
 
 // src/library.js
+var import_tiny_pinyin = __toESM(require_dist(), 1);
+function pinyinOf(text) {
+  const raw = String(text || "");
+  if (!raw || !import_tiny_pinyin.isSupported || !(0, import_tiny_pinyin.isSupported)()) return { full: "", abbr: "" };
+  try {
+    const parts = (0, import_tiny_pinyin.parse)(raw).filter((p) => p && p.target);
+    const full = parts.map((p) => String(p.target).toLowerCase()).join("");
+    const abbr = parts.map((p) => String(p.target)[0].toLowerCase()).join("");
+    return { full, abbr };
+  } catch {
+    return { full: "", abbr: "" };
+  }
+}
+function searchTextOf(track) {
+  const fields = [track.title, track.artist, track.album, track.name].filter(Boolean);
+  const extra = [];
+  for (const f of fields) {
+    const py = pinyinOf(f);
+    if (py.full) extra.push(py.full);
+    if (py.abbr) extra.push(py.abbr);
+  }
+  return `${fields.join(" ")} ${extra.join(" ")}`.toLowerCase();
+}
 function trackKey(filePath) {
   let h2 = 2166136261;
   const s = String(filePath || "").toLowerCase();
@@ -4720,6 +5018,7 @@ var Library = class {
       if (saved && Array.isArray(saved.tracks)) {
         this.folders = Array.isArray(saved.folders) ? saved.folders : [];
         this.tracks = saved.tracks;
+        for (const t2 of this.tracks) if (!t2.search) t2.search = searchTextOf(t2);
         this.reindex();
       }
     } catch (error) {
@@ -4791,6 +5090,7 @@ var Library = class {
     };
     await Promise.all(Array.from({ length: Math.min(6, Math.max(1, total2)) }, worker));
     if (!this.folders.includes(folderPath)) this.folders.push(folderPath);
+    for (const t2 of tracks) t2.search = searchTextOf(t2);
     this.tracks = tracks;
     this.reindex();
     await this.save();
@@ -4801,9 +5101,11 @@ var Library = class {
     const kw = String(keyword || "").trim().toLowerCase();
     let list = this.tracks;
     if (kw) {
-      list = list.filter(
-        (t2) => `${t2.title} ${t2.artist} ${t2.album} ${t2.name}`.toLowerCase().includes(kw)
-      );
+      const compact = kw.replace(/\s+/g, "");
+      list = list.filter((t2) => {
+        const hay = t2.search || searchTextOf(t2);
+        return hay.includes(kw) || compact && hay.replace(/\s+/g, "").includes(compact);
+      });
     }
     const collator = new Intl.Collator("zh-Hans-CN", { numeric: true, sensitivity: "base" });
     const sorted = [...list];
@@ -5206,7 +5508,7 @@ function createLibraryPage({ ctx, ui, actions }) {
 }
 
 // src/ui/FfmpegDialog.jsx
-var FFMPEG_DOWNLOAD_URL = "https://github.com/BtbN/FFmpeg-Builds/releases";
+var FFMPEG_DOWNLOAD_URL = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases";
 var FFMPEG_OFFICIAL_URL = "https://ffmpeg.org/download.html";
 function createFfmpegDialog({ ctx, ui, actions }) {
   const vue = getVue();

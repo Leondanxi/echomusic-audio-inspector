@@ -5,6 +5,37 @@
  * 不写用户的音乐目录，不修改文件。
  */
 
+import { isSupported, parse } from "tiny-pinyin";
+
+/**
+ * 拼音索引：全拼 + 首字母。
+ * 用来让「dayu」能搜到《大鱼》——中文检索只按字面匹配是不够的。
+ */
+export function pinyinOf(text) {
+  const raw = String(text || "");
+  if (!raw || !isSupported || !isSupported()) return { full: "", abbr: "" };
+  try {
+    const parts = parse(raw).filter((p) => p && p.target);
+    const full = parts.map((p) => String(p.target).toLowerCase()).join("");
+    const abbr = parts.map((p) => String(p.target)[0].toLowerCase()).join("");
+    return { full, abbr };
+  } catch {
+    return { full: "", abbr: "" };
+  }
+}
+
+/** 检索用的一整串：标题/歌手/专辑 + 各自的全拼与首字母 */
+function searchTextOf(track) {
+  const fields = [track.title, track.artist, track.album, track.name].filter(Boolean);
+  const extra = [];
+  for (const f of fields) {
+    const py = pinyinOf(f);
+    if (py.full) extra.push(py.full);
+    if (py.abbr) extra.push(py.abbr);
+  }
+  return `${fields.join(" ")} ${extra.join(" ")}`.toLowerCase();
+}
+
 /** 路径 → 稳定的曲目 id；同一路径永远得到同一个 id */
 export function trackKey(filePath) {
   let h = 0x811c9dc5;
@@ -49,6 +80,8 @@ export class Library {
       if (saved && Array.isArray(saved.tracks)) {
         this.folders = Array.isArray(saved.folders) ? saved.folders : [];
         this.tracks = saved.tracks;
+        // 老索引没有拼音字段：补一次，避免升级后搜索退化
+        for (const t of this.tracks) if (!t.search) t.search = searchTextOf(t);
         this.reindex();
       }
     } catch (error) {
@@ -127,6 +160,7 @@ export class Library {
     await Promise.all(Array.from({ length: Math.min(6, Math.max(1, total)) }, worker));
 
     if (!this.folders.includes(folderPath)) this.folders.push(folderPath);
+    for (const t of tracks) t.search = searchTextOf(t);
     this.tracks = tracks; // 单目录模式：这次扫描的就是全部曲库
     this.reindex();
     await this.save();
@@ -138,9 +172,12 @@ export class Library {
     const kw = String(keyword || "").trim().toLowerCase();
     let list = this.tracks;
     if (kw) {
-      list = list.filter((t) =>
-        `${t.title} ${t.artist} ${t.album} ${t.name}`.toLowerCase().includes(kw),
-      );
+      // 键盘输入可能带空格（"da yu"），统一去掉再比
+      const compact = kw.replace(/\s+/g, "");
+      list = list.filter((t) => {
+        const hay = t.search || searchTextOf(t);
+        return hay.includes(kw) || (compact && hay.replace(/\s+/g, "").includes(compact));
+      });
     }
     const collator = new Intl.Collator("zh-Hans-CN", { numeric: true, sensitivity: "base" });
     const sorted = [...list];

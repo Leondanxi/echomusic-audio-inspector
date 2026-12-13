@@ -1214,12 +1214,37 @@
   opacity: 1;
 }
 
-/* 曲库列表：自身高度受限并可滚动（宿主页面容器不保证滚动） */
+/* 曲库列表：自身高度受限并可滚动（宿主页面容器不保证滚动）
+   scroll 而不是 auto：滚动条常驻，用户才能直接拖它定位 */
 .eai-list {
   max-height: min(66vh, 620px);
-  overflow-y: auto;
+  overflow-y: scroll;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
+  scrollbar-width: auto;
+  scrollbar-color: color-mix(in srgb, currentColor 38%, transparent) transparent;
+}
+
+/* WebKit/Electron：给一个够宽、有存在感的可拖动滚动条 */
+.eai-list::-webkit-scrollbar {
+  width: 12px;
+}
+
+.eai-list::-webkit-scrollbar-track {
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  border-radius: 8px;
+}
+
+.eai-list::-webkit-scrollbar-thumb {
+  border-radius: 8px;
+  background: color-mix(in srgb, currentColor 32%, transparent);
+  border: 3px solid transparent;
+  background-clip: padding-box;
+  min-height: 40px;
+}
+
+.eai-list::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, currentColor 50%, transparent);
+  background-clip: padding-box;
 }
 
 /* 缺 ffmpeg 时的引导卡片 */
