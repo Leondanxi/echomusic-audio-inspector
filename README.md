@@ -4,7 +4,7 @@ EchoMusic 插件。把本地音乐变成一个能播放的曲库，并对它们�
 
 **播放交给宿主播放器**——队列、进度、歌词页、快捷键全部复用 EchoMusic 自己那一套，不是插件里另造一个播放器。
 
-![version](https://img.shields.io/badge/version-2.0.4-blue)
+![version](https://img.shields.io/badge/version-2.0.5-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platform](https://img.shields.io/badge/platform-Windows-lightgrey)
 

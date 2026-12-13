@@ -24,6 +24,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # 与另一个插件共用的核心模块（dsp/screening/render/audioheader/decode）
+      # 必须逐字节一致：两边各自打包、互不 import，只能靠哈希清单兜住漂移
+      - name: Check shared core is in sync
+        run: npm run shared:check
+
       - name: Build plugin bundle
         run: npm run build
 

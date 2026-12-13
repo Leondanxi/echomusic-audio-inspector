@@ -1,7 +1,7 @@
 {
   "name": "echo-audio-inspector",
   "private": true,
-  "version": "2.0.4",
+  "version": "2.0.5",
   "description": "EchoMusic 插件：本地音频频谱核验与多文件对比（自算 FFT）",
   "type": "module",
   "license": "MIT",
@@ -24,7 +24,9 @@
   "scripts": {
     "build": "node build.mjs",
     "test": "node harness.mjs",
-    "verify": "node build.mjs && node harness.mjs"
+    "verify": "node build.mjs && node harness.mjs",
+    "shared:check": "node scripts/check-shared.mjs",
+    "shared:write": "node scripts/check-shared.mjs --write"
   },
   "devDependencies": {
     "@napi-rs/canvas": "^1.2.1",
