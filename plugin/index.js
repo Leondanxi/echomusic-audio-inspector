@@ -1419,6 +1419,24 @@ function createLibraryPage({ ctx, ui, actions }) {
           ]),
           h("div", { class: "eai-tabs" }, [tab("library", "曲库"), tab("inspect", "核验")]),
           s.error ? h("div", { class: "eai-dialog-note" }, s.error) : null,
+          !s.ffmpegReady && s.ffmpegChecked ? h("div", { class: "eai-setup" }, [
+            h("strong", {}, "还差一个 ffmpeg.exe"),
+            h(
+              "div",
+              {},
+              "核验需要它做解码。宿主只允许插件启动**自己目录内**的程序，所以它必须放在插件目录的 bin 下："
+            ),
+            h("ol", {}, [
+              h("li", {}, ["下载 Windows 版 ffmpeg（", h("a", { href: "https://github.com/BtbN/FFmpeg-Builds/releases", target: "_blank" }, "BtbN/FFmpeg-Builds"), "，选 essentials 包）"]),
+              h("li", {}, ["把压缩包里的 ", h("code", {}, "ffmpeg.exe"), " 放到 ", h("code", {}, "<插件目录>\\bin\\ffmpeg.exe")]),
+              h("li", {}, "回到这里点「重新检测」")
+            ]),
+            h("div", { class: "eai-setup-ops" }, [
+              h("button", { class: "eai-btn tiny", onClick: () => actions.redetectFfmpeg() }, "重新检测"),
+              h("button", { class: "eai-btn tiny ghost", onClick: () => actions.openPluginDir() }, "打开插件目录"),
+              h("button", { class: "eai-btn tiny ghost", onClick: () => actions.copyPluginDir() }, "复制目录路径")
+            ])
+          ]) : null,
           s.busy ? h("div", { class: "eai-dialog-tip" }, s.progress || "处理中…") : null,
           s.tab === "inspect" ? h(Inspector) : h("div", {}, [
             h("div", { class: "eai-toolbar" }, [
@@ -1648,6 +1666,8 @@ async function activate(ctx) {
       keyword: "",
       sort: "default",
       playingKey: "",
+      ffmpegReady: true,
+      ffmpegChecked: false,
       busy: false,
       progress: "",
       error: ""
@@ -1761,6 +1781,33 @@ async function activate(ctx) {
     setSort(value) {
       ui.library.sort = String(value || "default");
       refreshView();
+    },
+    async redetectFfmpeg() {
+      const path = await ffmpeg.detect(true);
+      ui.library.ffmpegReady = Boolean(path);
+      ui.library.ffmpegChecked = true;
+      if (path) ctx.toast?.success?.("已找到 ffmpeg");
+      else ctx.toast?.warning?.(ffmpeg.detectReason || "仍未找到 ffmpeg.exe");
+    },
+    openPluginDir() {
+      const dir = String(ctx.descriptor?.directory || "");
+      const shell = ctx.shell || ctx.electron?.shell;
+      if (shell?.openPath && dir) {
+        Promise.resolve(shell.openPath(dir)).catch(() => {
+        });
+        return;
+      }
+      actions.copyPluginDir();
+      ctx.toast?.info?.("已复制插件目录路径，请手动粘贴到资源管理器");
+    },
+    async copyPluginDir() {
+      const dir = String(ctx.descriptor?.directory || "");
+      try {
+        await navigator.clipboard.writeText(dir);
+        ctx.toast?.success?.("插件目录路径已复制");
+      } catch {
+        ctx.toast?.warning?.(dir || "拿不到插件目录");
+      }
     },
     async playAt(index) {
       const list = ui.library.view;
@@ -1925,6 +1972,8 @@ async function activate(ctx) {
     sidebar: { section: "plugins", sectionTitle: "插件", order: 61 }
   });
   ctx.ui.teleport(createSpectrumDialog(deps), { id: "echo-inspector-dialog" });
+  ui.library.ffmpegReady = Boolean(await ffmpeg.detect());
+  ui.library.ffmpegChecked = true;
   await library.load();
   ui.library.tracks = library.tracks;
   if (library.folders.length) ui.library.folder = library.folders[library.folders.length - 1];

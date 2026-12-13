@@ -402,6 +402,31 @@ const isFileUrl = (v) => String(v || "").startsWith("file://");
 }
 
 {
+  // 缺 ffmpeg 时：页面给出可操作引导，重新检测能恢复
+  fs.rmSync(path.join(PLUGIN, "bin/ffmpeg.exe"), { force: true });
+  rt.ffmpeg.relPath = "";
+  await rt.actions.redetectFfmpeg();
+  check("检测到 ffmpeg 缺失", rt.ui.library.ffmpegReady === false && rt.ui.library.ffmpegChecked === true, String(rt.ui.library.ffmpegReady));
+
+  const hold = document.createElement("div");
+  document.body.appendChild(hold);
+  rt.ui.library.tab = "library";
+  const missApp = vue.createApp(pages[0].component);
+  missApp.mount(hold);
+  await new Promise((r) => setTimeout(r, 30));
+  const mtext = hold.textContent || "";
+  check("缺失时显示引导卡片", mtext.includes("还差一个 ffmpeg.exe"), "");
+  check("引导里有重新检测", mtext.includes("重新检测"), "");
+  missApp.unmount();
+  hold.remove();
+
+  putPlugin("bin/ffmpeg.exe", ffmpegBytes);
+  rt.ffmpeg.relPath = "";
+  await rt.actions.redetectFfmpeg();
+  check("放回后重新检测通过", rt.ui.library.ffmpegReady === true, "");
+}
+
+{
   const container = document.getElementById("app");
   const pageApp = vue.createApp(pages[0].component);
   pageApp.mount(container);
@@ -411,6 +436,7 @@ const isFileUrl = (v) => String(v || "").startsWith("file://");
   check("页面有曲库与核验 tab", text.includes("曲库") && text.includes("核验"), "");
   check("页面列出曲目", text.includes("一号曲"), "");
   check("页面显示播放入口", text.includes("播放全部"), "");
+  check("列表容器带滚动样式", Boolean(container.querySelector(".eai-list")) && !(container.textContent || "").includes("还差一个 ffmpeg"), "");
   pageApp.unmount();
 
   const host = document.createElement("div");

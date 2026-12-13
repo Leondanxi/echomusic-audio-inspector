@@ -56,6 +56,8 @@ export async function activate(ctx) {
       keyword: "",
       sort: "default",
       playingKey: "",
+      ffmpegReady: true,
+      ffmpegChecked: false,
       busy: false,
       progress: "",
       error: "",
@@ -181,6 +183,35 @@ export async function activate(ctx) {
     setSort(value) {
       ui.library.sort = String(value || "default");
       refreshView();
+    },
+
+    async redetectFfmpeg() {
+      const path = await ffmpeg.detect(true);
+      ui.library.ffmpegReady = Boolean(path);
+      ui.library.ffmpegChecked = true;
+      if (path) ctx.toast?.success?.("已找到 ffmpeg");
+      else ctx.toast?.warning?.(ffmpeg.detectReason || "仍未找到 ffmpeg.exe");
+    },
+
+    openPluginDir() {
+      const dir = String(ctx.descriptor?.directory || "");
+      const shell = ctx.shell || ctx.electron?.shell;
+      if (shell?.openPath && dir) {
+        Promise.resolve(shell.openPath(dir)).catch(() => {});
+        return;
+      }
+      actions.copyPluginDir();
+      ctx.toast?.info?.("已复制插件目录路径，请手动粘贴到资源管理器");
+    },
+
+    async copyPluginDir() {
+      const dir = String(ctx.descriptor?.directory || "");
+      try {
+        await navigator.clipboard.writeText(dir);
+        ctx.toast?.success?.("插件目录路径已复制");
+      } catch {
+        ctx.toast?.warning?.(dir || "拿不到插件目录");
+      }
     },
 
     async playAt(index) {
@@ -358,6 +389,9 @@ export async function activate(ctx) {
   });
 
   ctx.ui.teleport(createSpectrumDialog(deps), { id: "echo-inspector-dialog" });
+
+  ui.library.ffmpegReady = Boolean(await ffmpeg.detect());
+  ui.library.ffmpegChecked = true;
 
   await library.load();
   ui.library.tracks = library.tracks;

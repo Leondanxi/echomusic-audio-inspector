@@ -46,6 +46,29 @@ track.path → ctx.fs.getFileUrl() → file:// URL
 `readAudioMetadata` 内部是 `skipCovers: true`，只给 `{title, artist, album, duration, year, track, disk, genre}`，
 所以封面只能来自同目录图片或联网匹配（下一版）。
 
+## 为什么 ffmpeg 必须在插件目录内
+
+宿主 `process.launch` 的路径校验（主进程）：
+
+```js
+Ay = async (e, t, n) => {
+  const i = Dv(e.directory, r);
+  if (!i) throw Error("可执行程序路径必须位于插件目录内");
+  ... if (!Ev(realpath(pluginRoot), realpath(i))) throw Error(...)
+}
+```
+
+三条路都被堵死：
+
+| 想法 | 阻断点 |
+|---|---|
+| 直接启动外部 ffmpeg | `Ay` 校验可执行文件必须在插件目录内，realpath 后比前缀，符号链接无效 |
+| 把外部 ffmpeg 复制进来 | `fs.writeFile` 上限 8 MB；`copyFile` 目标需要插件根目录引用，而 `getPrivateDirectory` 只允许 `data` / `cache` |
+| 下载到插件目录 | `net.download` 的 `target` 同样需要一个目录引用 |
+
+所以只有一种形态可行：**用户自己把 ffmpeg.exe 放进插件目录的 `bin\`**，或用带 ffmpeg 的 `-full` 包。
+插件能做的是把这一步讲清楚：缺 ffmpeg 时页面给出「打开插件目录 / 复制路径 / 重新检测」。
+
 ## 核验流水线
 
 ```

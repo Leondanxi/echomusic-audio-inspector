@@ -4,7 +4,7 @@ EchoMusic 插件。把本地音乐变成一个能播放的曲库，并对它们�
 
 **播放交给宿主播放器**——队列、进度、歌词页、快捷键全部复用 EchoMusic 自己那一套，不是插件里另造一个播放器。
 
-![version](https://img.shields.io/badge/version-2.0.0-blue)
+![version](https://img.shields.io/badge/version-2.0.1-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platform](https://img.shields.io/badge/platform-Windows-lightgrey)
 
@@ -49,9 +49,15 @@ EchoMusic 插件。把本地音乐变成一个能播放的曲库，并对它们�
 
 2. 在在线插件列表里找到「本地音乐」，点安装。
 3. 还需要一个 `ffmpeg.exe`：下载 [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases) 的 **essentials** 包，把其中的 `ffmpeg.exe` 放进插件目录的 `bin\` 子目录。
+
+   插件页面在检测不到它会给出引导卡片，带「打开插件目录 / 复制路径 / 重新检测」，不用回来翻文档。
 4. 重启 EchoMusic，在插件管理里启用。
 
 > 在线安装下发不了 ffmpeg：单文件超过 100 MB，无法放进代码仓库。想要一步到位请用方式二的全量包。
+
+> **为什么不能直接选一个任意路径的 ffmpeg？** 宿主对 `ctx.process.launch` 有硬校验：可执行文件必须位于插件目录内，且 `realpath` 之后再比前缀（符号链接也不行）。
+> 而往插件目录写入只有 `fs.writeFile`（上限 8 MB），私有目录也只允许 `data` / `cache` 两种，拿不到插件根目录的引用。
+> 所以外部 ffmpeg 既不能直接调用、也无法复制进来——只能放在插件自己的 `bin\` 下。
 
 ### 方式二：下载安装包
 
@@ -120,7 +126,7 @@ EchoMusic 插件。把本地音乐变成一个能播放的曲库，并对它们�
 
 ```bash
 npm install
-npm run verify     # 构建 + 43 项断言
+npm run verify     # 构建 + 48 项断言
 ```
 
 `build.mjs` 产出 `dist-plugin/`（手动安装用）与 `plugin/`（插件源在线安装直接读取）。
