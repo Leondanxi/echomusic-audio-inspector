@@ -7,7 +7,7 @@
 
 ```bash
 npm install
-npm run verify        # 构建 + 54 项断言
+npm run verify        # 构建 + 55 项断言
 ```
 
 ## 目录

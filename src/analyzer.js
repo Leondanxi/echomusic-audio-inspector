@@ -87,7 +87,7 @@ export class Analyzer {
       expectedSeconds: Number(file.duration || 0),
       onProgress,
       readChunk: async (offset, length) => {
-        const res = await readBytes(this.ctx, file.path, { offset, length });
+        const res = await readBytes(this.ctx, file.path, { offset, length, maxBytes: length });
         if (!res.ok) throw new Error(`读取文件失败：${res.reason}`);
         return toBytes(res.data);
       },

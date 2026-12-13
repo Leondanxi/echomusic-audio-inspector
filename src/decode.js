@@ -17,7 +17,11 @@ export const BUILTIN_EXT = new Set([".flac", ".wav", ".mp3"]);
  * 分析采样率：**不重采样**，直接用文件原生采样率。
  * 上采样会在原 Nyquist 之上造出镜像，让 CD 文件看起来有 40kHz 带宽——那正是我们要判断的东西，不能自己造。
  */
-const CHUNK_BYTES = 2 * 1024 * 1024;
+/**
+ * 单次请求长度。宿主的 readFileBytes 有 maxBytes 上限（默认 1MB，最大 4MB），
+ * 返回的字节数可能少于请求值，所以推进偏移必须用**实际读到的长度**，不能用请求值。
+ */
+const CHUNK_BYTES = 1024 * 1024;
 
 export function canDecodeBuiltin(ext) {
   return BUILTIN_EXT.has(String(ext || "").toLowerCase());
@@ -151,7 +155,8 @@ export async function decodeBuiltin({
     while (offset < size) {
       const len = Math.min(CHUNK_BYTES, size - offset);
       const bytes = await readChunk(offset, len);
-      offset += len;
+      if (!bytes || !bytes.length) break; // 读不到就停，避免死循环
+      offset += bytes.length; // 用实际长度推进：宿主可能只给一部分
       const out = await decoder.decode(new Uint8Array(bytes));
       if (!out?.samplesDecoded) continue;
       if (!accumulator) ensure(out.sampleRate, expectedSeconds);

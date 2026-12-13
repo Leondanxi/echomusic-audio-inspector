@@ -3765,7 +3765,7 @@ function describeDeclared(declared) {
 
 // src/decode.js
 var BUILTIN_EXT = /* @__PURE__ */ new Set([".flac", ".wav", ".mp3"]);
-var CHUNK_BYTES = 2 * 1024 * 1024;
+var CHUNK_BYTES = 1024 * 1024;
 function canDecodeBuiltin(ext) {
   return BUILTIN_EXT.has(String(ext || "").toLowerCase());
 }
@@ -3877,7 +3877,8 @@ async function decodeBuiltin({
     while (offset < size) {
       const len = Math.min(CHUNK_BYTES, size - offset);
       const bytes = await readChunk(offset, len);
-      offset += len;
+      if (!bytes || !bytes.length) break;
+      offset += bytes.length;
       const out = await decoder.decode(new Uint8Array(bytes));
       if (!out?.samplesDecoded) continue;
       if (!accumulator) ensure(out.sampleRate, expectedSeconds);
@@ -4453,7 +4454,7 @@ var Analyzer = class {
       expectedSeconds: Number(file.duration || 0),
       onProgress,
       readChunk: async (offset, length2) => {
-        const res = await readBytes(this.ctx, file.path, { offset, length: length2 });
+        const res = await readBytes(this.ctx, file.path, { offset, length: length2, maxBytes: length2 });
         if (!res.ok) throw new Error(`读取文件失败：${res.reason}`);
         return toBytes(res.data);
       },
@@ -5190,7 +5191,8 @@ function createLibraryPage({ ctx, ui, actions }) {
 }
 
 // src/ui/FfmpegDialog.jsx
-var FFMPEG_DOWNLOAD_URL = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
+var FFMPEG_DOWNLOAD_URL = "https://github.com/BtbN/FFmpeg-Builds/releases";
+var FFMPEG_OFFICIAL_URL = "https://ffmpeg.org/download.html";
 function createFfmpegDialog({ ctx, ui, actions }) {
   const vue = getVue();
   const { defineComponent } = vue;
@@ -5223,6 +5225,17 @@ function createFfmpegDialog({ ctx, ui, actions }) {
                   onClick: () => actions.copyFfmpegUrl()
                 },
                 FFMPEG_DOWNLOAD_URL
+              ),
+              h(
+                "div",
+                { class: "eai-dialog-tip" },
+                "这是 FFmpeg 官方 download 页列出的 Windows 构建之一，在 GitHub 上可直接查看发布记录；下载 ffmpeg-master-latest-win64-lgpl.zip 即可。"
+              ),
+              h(
+                "div",
+                { class: "eai-dialog-tip" },
+                "官方下载页：",
+                h("span", { class: "eai-url-inline" }, FFMPEG_OFFICIAL_URL)
               ),
               h(
                 "div",

@@ -4,7 +4,7 @@ EchoMusic 插件。把本地音乐变成一个能播放的曲库，并对它们�
 
 **播放交给宿主播放器**——队列、进度、歌词页、快捷键全部复用 EchoMusic 自己那一套，不是插件里另造一个播放器。
 
-![version](https://img.shields.io/badge/version-2.0.2-blue)
+![version](https://img.shields.io/badge/version-2.0.3-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platform](https://img.shields.io/badge/platform-Windows-lightgrey)
 
@@ -54,7 +54,8 @@ EchoMusic 插件。把本地音乐变成一个能播放的曲库，并对它们�
 
 2. 在在线插件列表里找到「本地音乐」，点安装。
 3. **（可选）ffmpeg**：FLAC / WAV / MP3 已内置解码，能直接核验。只有 M4A / AAC / OGG / APE 需要它——
-   点这类文件核验时会弹窗给出可复制的下载地址，解压后把 `ffmpeg.exe` 放进插件目录的 `bin\` 即可。
+   点这类文件核验时会弹窗给出可复制的下载地址（[BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases)，
+   它是 FFmpeg 官方 download 页列出的 Windows 构建之一），解压后把 `ffmpeg.exe` 放进插件目录的 `bin\` 即可。
 4. 重启 EchoMusic，在插件管理里启用。
 
 > 在线安装下发不了 ffmpeg：单文件超过 100 MB，无法放进代码仓库。想要一步到位请用方式二的全量包。
@@ -130,7 +131,7 @@ EchoMusic 插件。把本地音乐变成一个能播放的曲库，并对它们�
 
 ```bash
 npm install
-npm run verify     # 构建 + 54 项断言
+npm run verify     # 构建 + 55 项断言
 ```
 
 `build.mjs` 产出 `dist-plugin/`（手动安装用）与 `plugin/`（插件源在线安装直接读取）。

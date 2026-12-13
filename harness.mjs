@@ -182,7 +182,10 @@ const fsApi = {
     }
     const size = fs.statSync(abs).size;
     const offset = Number(opts.offset ?? 0);
-    const length = Math.min(Number(opts.length ?? 1 << 20), Math.max(0, size - offset));
+    // 宿主 readFileBytes 有 maxBytes 上限：这里强制每次最多 256KB，
+    // 用来验证解码器按"实际读到的长度"推进偏移，而不是按请求长度
+    const HOST_CAP = 256 * 1024;
+    const length = Math.min(Number(opts.length ?? 1 << 20), HOST_CAP, Math.max(0, size - offset));
     const buf = Buffer.alloc(length);
     const fd = fs.openSync(abs, "r");
     fs.readSync(fd, buf, 0, length, offset);
@@ -455,7 +458,7 @@ const isFileUrl = (v) => String(v || "").startsWith("file://");
   await rt.actions.inspectTrack(wavTrack);
   const wavResult = rt.ui.spectrum.result;
   check("wav 走内置解码不需要 ffmpeg", Boolean(wavResult?.imageUrl) && launches.length === beforeWav, `新增 ffmpeg ${launches.length - beforeWav} 次`);
-  check("内置解码时长正确", Math.abs((wavResult?.seconds ?? 0) - 4) < 0.1, `${wavResult?.seconds?.toFixed(2)}s`);
+  check("内置解码时长正确（宿主截断读取下）", Math.abs((wavResult?.seconds ?? 0) - 4) < 0.1, `${wavResult?.seconds?.toFixed(2)}s`);
   check("内置解码频段合理", (wavResult?.bands?.[0]?.db ?? -999) > (wavResult?.bands?.[8]?.db ?? -999) + 20, "1k 明显高于 20k");
   check("内置解码未弹解码器提示", rt.ui.ffmpegPrompt.open === false, String(rt.ui.ffmpegPrompt.open));
 
@@ -469,7 +472,8 @@ const isFileUrl = (v) => String(v || "").startsWith("file://");
   promptApp.mount(host);
   await new Promise((r) => setTimeout(r, 30));
   const ptext = host.textContent || "";
-  check("提示里有可复制的下载地址", ptext.includes("ffmpeg-release-essentials.zip"), "");
+  check("提示里有可复制的下载地址", ptext.includes("github.com/BtbN/FFmpeg-Builds/releases"), "");
+  check("提示说明与官方的关系", ptext.includes("官方 download 页"), "");
   check("提示说明内置解码范围", ptext.includes("FLAC / WAV / MP3 已内置解码"), "");
   promptApp.unmount();
   host.remove();

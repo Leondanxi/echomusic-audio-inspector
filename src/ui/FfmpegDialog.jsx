@@ -7,8 +7,13 @@
 
 import { getVue, h } from "./runtime.js";
 
-/** Windows 上最常见的 ffmpeg 分发（ffmpeg 官网 download 页同款来源） */
-export const FFMPEG_DOWNLOAD_URL = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
+/**
+ * Windows 构建来源。BtbN/FFmpeg-Builds 是 FFmpeg 官方 download 页列出的分发之一，
+ * 由 FFmpeg 团队成员维护；在 GitHub 上可以直接看到 star、提交记录与构建产物，比只给一个网盘式域名更可核验。
+ */
+export const FFMPEG_DOWNLOAD_URL = "https://github.com/BtbN/FFmpeg-Builds/releases";
+/** 官方下载页：用来说明上面的地址与 ffmpeg 官方的关系 */
+export const FFMPEG_OFFICIAL_URL = "https://ffmpeg.org/download.html";
 
 export function createFfmpegDialog({ ctx, ui, actions }) {
   const vue = getVue();
@@ -45,6 +50,17 @@ export function createFfmpegDialog({ ctx, ui, actions }) {
                   onClick: () => actions.copyFfmpegUrl(),
                 },
                 FFMPEG_DOWNLOAD_URL,
+              ),
+              h(
+                "div",
+                { class: "eai-dialog-tip" },
+                "这是 FFmpeg 官方 download 页列出的 Windows 构建之一，在 GitHub 上可直接查看发布记录；下载 ffmpeg-master-latest-win64-lgpl.zip 即可。",
+              ),
+              h(
+                "div",
+                { class: "eai-dialog-tip" },
+                "官方下载页：",
+                h("span", { class: "eai-url-inline" }, FFMPEG_OFFICIAL_URL),
               ),
               h(
                 "div",
