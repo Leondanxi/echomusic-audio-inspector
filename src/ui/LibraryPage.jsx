@@ -55,32 +55,10 @@ export function createLibraryPage({ ctx, ui, actions }) {
 
           s.error ? h("div", { class: "eai-dialog-note" }, s.error) : null,
 
-          !s.ffmpegReady && s.ffmpegChecked
-            ? h("div", { class: "eai-setup" }, [
-                h("strong", {}, "还差一个 ffmpeg.exe"),
-                h(
-                  "div",
-                  {},
-                  "核验需要它做解码。宿主只允许插件启动**自己目录内**的程序，所以它必须放在插件目录的 bin 下：",
-                ),
-                h("ol", {}, [
-                  h("li", {}, ["下载 Windows 版 ffmpeg（", h("a", { href: "https://github.com/BtbN/FFmpeg-Builds/releases", target: "_blank" }, "BtbN/FFmpeg-Builds"), "，选 essentials 包）"]),
-                  h("li", {}, ["把压缩包里的 ", h("code", {}, "ffmpeg.exe"), " 放到 ", h("code", {}, "<插件目录>\\bin\\ffmpeg.exe")]),
-                  h("li", {}, "回到这里点「重新检测」"),
-                ]),
-                h("div", { class: "eai-setup-ops" }, [
-                  h("button", { class: "eai-btn tiny", onClick: () => actions.redetectFfmpeg() }, "重新检测"),
-                  h("button", { class: "eai-btn tiny ghost", onClick: () => actions.openPluginDir() }, "打开插件目录"),
-                  h("button", { class: "eai-btn tiny ghost", onClick: () => actions.copyPluginDir() }, "复制目录路径"),
-                ]),
-              ])
-            : null,
-          s.busy ? h("div", { class: "eai-dialog-tip" }, s.progress || "处理中…") : null,
-
           s.tab === "inspect"
             ? h(Inspector)
             : h("div", {}, [
-                h("div", { class: "eai-toolbar" }, [
+          h("div", { class: "eai-toolbar" }, [
                   h("input", {
                     class: "eai-search",
                     placeholder: "搜索标题 / 歌手 / 专辑",

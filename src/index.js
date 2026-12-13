@@ -15,6 +15,7 @@ import { formatBytes } from "./util.js";
 import { getVue, setVue } from "./ui/runtime.js";
 import { createInspectorPage } from "./ui/InspectorPage.jsx";
 import { createLibraryPage } from "./ui/LibraryPage.jsx";
+import { createFfmpegDialog, FFMPEG_DOWNLOAD_URL } from "./ui/FfmpegDialog.jsx";
 import { createSpectrumDialog } from "./ui/SpectrumDialog.jsx";
 
 let runtime = null;
@@ -56,8 +57,6 @@ export async function activate(ctx) {
       keyword: "",
       sort: "default",
       playingKey: "",
-      ffmpegReady: true,
-      ffmpegChecked: false,
       busy: false,
       progress: "",
       error: "",
@@ -70,6 +69,10 @@ export async function activate(ctx) {
       busy: false,
       progress: "",
       error: "",
+    },
+    ffmpegPrompt: {
+      open: false,
+      ext: "",
     },
     spectrum: {
       open: false,
@@ -98,15 +101,6 @@ export async function activate(ctx) {
   const finishSpectrum = () => {
     ui.spectrum.loading = false;
     ui.spectrum.progress = "";
-  };
-
-  const ensureFfmpeg = async () => {
-    const path = await ffmpeg.detect(true);
-    if (!path) {
-      throw new Error(
-        `没有可用的 ffmpeg。${ffmpeg.detectReason} 请下载 Windows 版 ffmpeg.exe 放到插件的 bin 目录后重试。`,
-      );
-    }
   };
 
   const absoluteOf = (dir, rel) => {
@@ -187,10 +181,21 @@ export async function activate(ctx) {
 
     async redetectFfmpeg() {
       const path = await ffmpeg.detect(true);
-      ui.library.ffmpegReady = Boolean(path);
-      ui.library.ffmpegChecked = true;
-      if (path) ctx.toast?.success?.("已找到 ffmpeg");
-      else ctx.toast?.warning?.(ffmpeg.detectReason || "仍未找到 ffmpeg.exe");
+      if (path) {
+        ui.ffmpegPrompt.open = false;
+        ctx.toast?.success?.("已找到 ffmpeg");
+      } else {
+        ctx.toast?.warning?.(ffmpeg.detectReason || "仍未找到 ffmpeg.exe");
+      }
+    },
+
+    async copyFfmpegUrl() {
+      try {
+        await navigator.clipboard.writeText(FFMPEG_DOWNLOAD_URL);
+        ctx.toast?.success?.("下载地址已复制");
+      } catch {
+        ctx.toast?.warning?.(FFMPEG_DOWNLOAD_URL);
+      }
     },
 
     openPluginDir() {
@@ -238,13 +243,19 @@ export async function activate(ctx) {
       ui.spectrum.error = "";
       ui.spectrum.progress = "准备中…";
       try {
-        await ensureFfmpeg();
+        await ffmpeg.detect(); // 内置解码不依赖它，只在需要时才由 analyzer 报错
         ui.spectrum.result = await analyzer.analyze(
           { path: track.path, label: track.title || track.name },
           progressTo(ui.spectrum),
         );
       } catch (error) {
-        ui.spectrum.error = error?.message || String(error);
+        if (error?.code === "FFMPEG_MISSING") {
+          ui.ffmpegPrompt.ext = track.ext || "";
+          ui.ffmpegPrompt.open = true;
+          ui.spectrum.open = false;
+        } else {
+          ui.spectrum.error = error?.message || String(error);
+        }
       } finally {
         finishSpectrum();
       }
@@ -306,14 +317,19 @@ export async function activate(ctx) {
       ui.spectrum.error = "";
       ui.spectrum.progress = "准备中…";
       try {
-        await ensureFfmpeg();
+        await ffmpeg.detect(); // 内置解码不依赖它，只在需要时才由 analyzer 报错
         const result = await analyzer.analyze(
           { path: target.path, label: target.name },
           progressTo(ui.spectrum),
         );
         ui.spectrum.result = result;
       } catch (error) {
-        ui.spectrum.error = error?.message || String(error);
+        if (error?.code === "FFMPEG_MISSING") {
+          ui.ffmpegPrompt.ext = target.ext || "";
+          ui.ffmpegPrompt.open = true;
+        } else {
+          ui.spectrum.error = error?.message || String(error);
+        }
       } finally {
         finishSpectrum();
       }
@@ -329,7 +345,7 @@ export async function activate(ctx) {
       ui.spectrum.progress = "准备中…";
       ui.spectrum.compare = { ready: false, imageUrl: "", versions: [], alignLoudness: true };
       try {
-        await ensureFfmpeg();
+        await ffmpeg.detect(); // 内置解码不依赖它，只在需要时才由 analyzer 报错
         const result = await analyzer.compare(
           files.map((f) => ({ path: f.path, label: f.name })),
           progressTo(ui.spectrum),
@@ -341,7 +357,13 @@ export async function activate(ctx) {
           alignLoudness: result.alignLoudness,
         };
       } catch (error) {
-        ui.spectrum.error = error?.message || String(error);
+        if (error?.code === "FFMPEG_MISSING") {
+          const withExt = files.find((f) => f.ext && ![".flac", ".wav", ".mp3"].includes(String(f.ext).toLowerCase()));
+          ui.ffmpegPrompt.ext = withExt?.ext || "";
+          ui.ffmpegPrompt.open = true;
+        } else {
+          ui.spectrum.error = error?.message || String(error);
+        }
       } finally {
         finishSpectrum();
       }
@@ -389,10 +411,9 @@ export async function activate(ctx) {
   });
 
   ctx.ui.teleport(createSpectrumDialog(deps), { id: "echo-inspector-dialog" });
+  ctx.ui.teleport(createFfmpegDialog(deps), { id: "echo-ffmpeg-dialog" });
 
-  ui.library.ffmpegReady = Boolean(await ffmpeg.detect());
-  ui.library.ffmpegChecked = true;
-
+  await ffmpeg.detect();
   await library.load();
   ui.library.tracks = library.tracks;
   if (library.folders.length) ui.library.folder = library.folders[library.folders.length - 1];

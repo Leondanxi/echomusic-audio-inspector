@@ -7,7 +7,7 @@
 
 ```bash
 npm install
-npm run verify        # 构建 + 43 项断言
+npm run verify        # 构建 + 54 项断言
 ```
 
 ## 目录
@@ -15,7 +15,8 @@ npm run verify        # 构建 + 43 项断言
 ```
 src/
   index.js            入口：构造依赖、注册页面与对话框（只做接线）
-  analyzer.js         解码 + 流式 FFT + 缓存 + 对比
+  analyzer.js         解码 + 流式 FFT + 缓存 + 对比（内置解码优先，ffmpeg 兜底）
+  decode.js           内置解码：FLAC/MP3 走 WASM、WAV 自写解析，按块喂频谱
   library.js          本地曲库：扫描、读标签、索引持久化
   player.js           本地播放：file URL → Song → 宿主播放器（含 audioSource 兜底）
   dsp.js              纯计算：FFT、加窗、频谱累加器、频段统计

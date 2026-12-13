@@ -10,7 +10,8 @@
  * - 读接口按主进程 cwd 解析相对路径 → 读一律用绝对路径（见 pluginfs.js）。
  */
 
-import { bandLevel, summarize } from "./dsp.js";
+import { bandLevel, createSpectrogramAccumulator, summarize } from "./dsp.js";
+import { canDecodeBuiltin, decodeBuiltin } from "./decode.js";
 import { decodeToPcm, privateTarget, spectrogramOf } from "./pcm.js";
 import { fileSize, readBytes, toBytes } from "./pluginfs.js";
 import { describeDeclared, parseAudioHeader } from "./audioheader.js";
@@ -67,7 +68,41 @@ export class Analyzer {
     }
   }
 
+  /** 需要 ffmpeg 时才报错；flac/wav/mp3 走内置解码，不依赖它 */
+  requireFfmpeg() {
+    if (this.ffmpeg.relPath) return this.ffmpeg.relPath;
+    const error = new Error(
+      "这个格式需要 ffmpeg 解码。flac / wav / mp3 已内置解码，无需安装。",
+    );
+    error.code = "FFMPEG_MISSING";
+    throw error;
+  }
+
+  /** 内置解码：不经过 ffmpeg，也不落 PCM 中间文件 */
+  async streamBuiltin(file, onProgress) {
+    const size = await fileSize(this.ctx, file.path);
+    return decodeBuiltin({
+      ext: file.ext,
+      size,
+      expectedSeconds: Number(file.duration || 0),
+      onProgress,
+      readChunk: async (offset, length) => {
+        const res = await readBytes(this.ctx, file.path, { offset, length });
+        if (!res.ok) throw new Error(`读取文件失败：${res.reason}`);
+        return toBytes(res.data);
+      },
+      createAccumulator: (totalSamples, sampleRate) =>
+        createSpectrogramAccumulator({
+          columns: this.columns,
+          fftSize: FFT_SIZE,
+          sampleRate,
+          totalSamples,
+        }),
+    });
+  }
+
   async decode(path, onProgress, expectedSeconds = 0, slot = 0) {
+    this.requireFfmpeg();
     const { privateAbs } = await privateTarget(this.ctx, {
       absolutePathOf: (dir, rel) => this.absoluteOf(dir, rel),
     });
@@ -110,15 +145,25 @@ export class Analyzer {
   }
 
   /** 解码 + 计算；命中缓存时连解码都跳过（键 = 路径 + 源文件字节数） */
+  /** 兜底：调用方可能只给 path，扩展名从路径推 */
+  extOf(file) {
+    const direct = String(file?.ext || "").toLowerCase();
+    if (direct) return direct;
+    const m = String(file?.path || "").match(/\.[^.\\/]+$/);
+    return m ? m[0].toLowerCase() : "";
+  }
+
   async measure(file, onProgress) {
+    const ext = this.extOf(file);
     const size = await fileSize(this.ctx, file.path);
     if (!size) throw new Error(`文件不可读：${file.label || file.path}`);
     const key = `${file.path}|${size}`;
     const hit = this.cacheGet(key);
     if (hit) return { ...hit, cacheHit: true };
 
-    const pcm = await this.decode(file.path, onProgress, 0);
-    const spec = await this.stream(pcm, onProgress);
+    const spec = canDecodeBuiltin(ext)
+      ? await this.streamBuiltin({ ...file, ext }, onProgress)
+      : await this.stream(await this.decode(file.path, onProgress, 0), onProgress);
     const declared = await this.header(file.path);
     const entry = {
       spec,
@@ -200,12 +245,22 @@ export class Analyzer {
 
       if (missing.length) {
         onProgress?.(`解码 ${missing.length} 个文件…`);
+        // 内置解码的走内存流，其余才落 PCM 文件；两条路都并行起跑
+        for (const m of missing) m.ext = this.extOf(m.file);
+        const builtin = missing.filter((m) => canDecodeBuiltin(m.ext));
+        const viaFfmpeg = missing.filter((m) => !canDecodeBuiltin(m.ext));
+        if (viaFfmpeg.length) this.requireFfmpeg();
         const pcms = await Promise.all(
-          missing.map((m, i) => this.decode(m.file.path, null, 0, i)),
+          viaFfmpeg.map((m, i) => this.decode(m.file.path, null, 0, i)),
+        );
+        const builtinSpecs = await Promise.all(
+          builtin.map((m) => this.streamBuiltin(m.file, null)),
         );
         for (let i = 0; i < missing.length; i += 1) {
           onProgress?.(`分析 ${i + 1}/${missing.length}：${missing[i].file.label || ""}`);
-          const spec = await this.stream(pcms[i], null);
+          const spec = canDecodeBuiltin(missing[i].ext)
+            ? builtinSpecs[builtin.indexOf(missing[i])]
+            : await this.stream(pcms[viaFfmpeg.indexOf(missing[i])], null);
           const declared = await this.header(missing[i].file.path);
           this.cachePut(`${missing[i].file.path}|${missing[i].size}`, {
             spec,
@@ -249,6 +304,7 @@ export class Analyzer {
 
       const imageUrl = renderSpectrum(panels, {
         title: "多文件对比",
+        freqMax: Math.min(48000, Math.max(...panels.map((p) => p.spec.sampleRate / 2))),
         subtitle: align
           ? "同一频率轴、同一 dB 基准；已按响度对齐（RMS 差已补偿）"
           : "同一频率轴、同一 dB 基准；未做响度对齐",

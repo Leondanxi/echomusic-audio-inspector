@@ -4,7 +4,7 @@ EchoMusic 插件。把本地音乐变成一个能播放的曲库，并对它们�
 
 **播放交给宿主播放器**——队列、进度、歌词页、快捷键全部复用 EchoMusic 自己那一套，不是插件里另造一个播放器。
 
-![version](https://img.shields.io/badge/version-2.0.1-blue)
+![version](https://img.shields.io/badge/version-2.0.2-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platform](https://img.shields.io/badge/platform-Windows-lightgrey)
 
@@ -27,6 +27,11 @@ EchoMusic 插件。把本地音乐变成一个能播放的曲库，并对它们�
 - 点一首或「播放全部」→ 交给宿主播放器，当前曲目高亮跟随宿主
 - 标签缺失时用「歌手 - 标题」文件名兜底
 
+**解码（无需 ffmpeg）**
+
+- FLAC / WAV / MP3 用内置的 WASM 解码器，装完就能核验，不用额外下载任何东西
+- M4A / AAC / OGG / APE 等格式仍需 ffmpeg；这时才弹提示，文案里给可复制的下载地址
+
 **核验**
 
 - 曲库里每一行都能直接核验；独立「核验」标签页可对任意目录做批量核验
@@ -48,16 +53,15 @@ EchoMusic 插件。把本地音乐变成一个能播放的曲库，并对它们�
    ```
 
 2. 在在线插件列表里找到「本地音乐」，点安装。
-3. 还需要一个 `ffmpeg.exe`：下载 [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases) 的 **essentials** 包，把其中的 `ffmpeg.exe` 放进插件目录的 `bin\` 子目录。
-
-   插件页面在检测不到它会给出引导卡片，带「打开插件目录 / 复制路径 / 重新检测」，不用回来翻文档。
+3. **（可选）ffmpeg**：FLAC / WAV / MP3 已内置解码，能直接核验。只有 M4A / AAC / OGG / APE 需要它——
+   点这类文件核验时会弹窗给出可复制的下载地址，解压后把 `ffmpeg.exe` 放进插件目录的 `bin\` 即可。
 4. 重启 EchoMusic，在插件管理里启用。
 
 > 在线安装下发不了 ffmpeg：单文件超过 100 MB，无法放进代码仓库。想要一步到位请用方式二的全量包。
 
-> **为什么不能直接选一个任意路径的 ffmpeg？** 宿主对 `ctx.process.launch` 有硬校验：可执行文件必须位于插件目录内，且 `realpath` 之后再比前缀（符号链接也不行）。
+> **为什么不能选一个任意路径的 ffmpeg？** 宿主对 `ctx.process.launch` 有硬校验：可执行文件必须位于插件目录内，且 `realpath` 之后再比前缀（符号链接也不行）。
 > 而往插件目录写入只有 `fs.writeFile`（上限 8 MB），私有目录也只允许 `data` / `cache` 两种，拿不到插件根目录的引用。
-> 所以外部 ffmpeg 既不能直接调用、也无法复制进来——只能放在插件自己的 `bin\` 下。
+> 所以外部 ffmpeg 既不能直接调用、也无法复制进来。这也是为什么把 FLAC / WAV / MP3 的解码器内置进插件——常用格式根本不需要它。
 
 ### 方式二：下载安装包
 
@@ -126,7 +130,7 @@ EchoMusic 插件。把本地音乐变成一个能播放的曲库，并对它们�
 
 ```bash
 npm install
-npm run verify     # 构建 + 48 项断言
+npm run verify     # 构建 + 54 项断言
 ```
 
 `build.mjs` 产出 `dist-plugin/`（手动安装用）与 `plugin/`（插件源在线安装直接读取）。
@@ -144,6 +148,12 @@ npm run verify     # 构建 + 48 项断言
 同时注册了一个 `audioSource` 解析器按 `hash` 兜底返回同一个 URL——宿主任何阶段要地址都能拿到，不依赖 audioUrl 是否被保留。
 
 `readAudioMetadata` 只返回标题/歌手/专辑/时长/年/曲序/流派，**不含封面**（宿主内部 `skipCovers`）。封面匹配留到下一版。
+
+### 内置解码为什么不重采样
+
+所有文件按**原生采样率**分析，不统一到 96kHz。原因：上采样会在原 Nyquist 之上造出镜像，
+让 44.1kHz 的 CD 文件看起来也有 40kHz 带宽——而那正是我们要判断的东西，不能自己造。
+多文件对比时按最高 Nyquist 出图，低于它的文件自然在图上「短」一截，这是真实信息。
 
 技术细节见 [docs/development.md](docs/development.md)，参与开发见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 

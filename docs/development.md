@@ -46,6 +46,26 @@ track.path → ctx.fs.getFileUrl() → file:// URL
 `readAudioMetadata` 内部是 `skipCovers: true`，只给 `{title, artist, album, duration, year, track, disk, genre}`，
 所以封面只能来自同目录图片或联网匹配（下一版）。
 
+## 内置解码（不依赖 ffmpeg）
+
+FLAC / WAV / MP3 走内置解码，其它格式才需要 ffmpeg：
+
+| 格式 | 解码器 | 体积 |
+|---|---|---|
+| FLAC | `@wasm-audio-decoders/flac`（libFLAC 的 WASM 构建） | 293 KB |
+| MP3 | `mpg123-decoder` | 202 KB |
+| WAV | 自写解析（RIFF/fmt/data，16/24/32/8 bit） | 0 |
+
+包体从 70 KB 涨到 289 KB，换来「装完就能用」。实测（5 分 11 秒 / 94 MB FLAC）：
+内置 **0.6–1.0 s**，ffmpeg 0.4–0.55 s；与 ffmpeg 路径的频段偏差 0.00 / 2.91 / 0.80 dB（96k / 48k / 44.1k），
+带宽与筛查结论完全一致。
+
+**不做重采样**：按原生采样率分析。上采样会在原 Nyquist 之上产生镜像，让 44.1k 文件显示 40k 带宽——
+这会直接污染"带宽到哪"的判据。多文件对比按最高 Nyquist 出图。
+
+注意：`@eshaz/web-worker` 的浏览器构建在模块求值时就 `require("Worker")`，
+所以测试环境（Node）必须在导入前提供 `global.Worker` 桩，否则整个 bundle 加载失败。
+
 ## 为什么 ffmpeg 必须在插件目录内
 
 宿主 `process.launch` 的路径校验（主进程）：
