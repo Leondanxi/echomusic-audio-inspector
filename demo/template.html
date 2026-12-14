@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>3D 频谱曲面 · 试验</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #0b1620; color: #cfe6f5;
+    font: 13px/1.5 ui-sans-serif, system-ui, "Segoe UI", "Microsoft YaHei", sans-serif; }
+  #stage { position: fixed; inset: 0; }
+  canvas { display: block; width: 100%; height: 100%; position: absolute; inset: 0; }
+  #hud { pointer-events: none; }
+
+  .panel {
+    position: fixed; left: 18px; top: 18px; z-index: 2;
+    display: flex; flex-direction: column; gap: 10px;
+    padding: 14px 16px; border-radius: 12px;
+    background: rgba(12, 26, 38, 0.82);
+    border: 1px solid rgba(140, 190, 220, 0.16);
+    backdrop-filter: blur(8px);
+    min-width: 238px;
+  }
+  .panel h1 { margin: 0 0 2px; font-size: 14px; font-weight: 600; letter-spacing: .02em; }
+  .panel p { margin: 0; font-size: 11.5px; color: #7f9cb2; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .row label { flex: 0 0 52px; font-size: 11.5px; color: #8fb0c6; }
+  input[type=range] { flex: 1 1 auto; min-width: 80px; accent-color: #3fd0c9; }
+  button {
+    padding: 6px 10px; font: inherit; font-size: 12px; cursor: pointer;
+    color: #d7ecf8; background: rgba(64, 150, 180, 0.18);
+    border: 1px solid rgba(120, 200, 220, 0.28); border-radius: 8px;
+  }
+  button:hover { background: rgba(64, 150, 180, 0.3); }
+  button.primary { background: rgba(63, 208, 201, 0.22); border-color: rgba(63, 208, 201, 0.5); }
+  .hint { font-size: 11px; color: #6d8ba0; }
+  .fps { position: fixed; right: 16px; top: 16px; z-index: 2; font-size: 11px;
+    color: #6d8ba0; font-variant-numeric: tabular-nums; text-align: right; }
+  .drop { position: fixed; inset: 0; z-index: 3; display: none;
+    align-items: center; justify-content: center; font-size: 16px;
+    background: rgba(6, 16, 24, 0.72); border: 2px dashed rgba(63, 208, 201, 0.6); }
+  .drop.on { display: flex; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="cv"></canvas>
+  <canvas id="hud"></canvas>
+</div>
+
+<div class="panel">
+  <div>
+    <h1>3D 频谱曲面（试验）</h1>
+    <p>真实频谱 · 0s → +10s · 100×100 · 线性轴</p>
+  </div>
+  <div class="row"><button class="primary" id="demo">示例音源</button><button id="pick">选音频…</button></div>
+  <div class="row"><button id="pause">暂停</button><span class="hint" id="state">未播放</span></div>
+  <div class="row"><label>纵深</label><input id="depth" type="range" min="0.30" max="0.80" step="0.01" value="0.52"></div>
+  <div class="row"><label>高度</label><input id="amp" type="range" min="0.06" max="0.30" step="0.01" value="0.13"></div>
+  <div class="row"><label>角度</label><input id="angle" type="range" min="40" max="78" step="1" value="60"></div>
+  <div class="row"><label>精度</label>
+    <select id="res" style="flex:1 1 auto;padding:5px 6px;border-radius:8px;background:rgba(64,150,180,.18);color:#d7ecf8;border:1px solid rgba(120,200,220,.28);font:inherit;font-size:12px">
+      <option value="fast">标准 · 100×100</option>
+      <option value="high" selected>高清 · 200×150</option>
+      <option value="ultra">极致 · 300×200</option>
+    </select>
+  </div>
+  <div class="hint">也可以把音频文件拖进窗口</div>
+</div>
+
+<div class="fps" id="fps">—</div>
+<div class="drop" id="drop">松开即载入</div>
+<input id="file" type="file" accept="audio/*" hidden />
+
+<script type="module">
+/* __RENDERER__ */
+
+/* __WEBGL__ */
+
+/* __FFT__ */
+
+/* __STREAM__ */
+
+const glCanvas = document.getElementById("cv");
+const hud = document.getElementById("hud");
+const hudCtx = hud.getContext("2d");
+const fpsEl = document.getElementById("fps");
+const stateEl = document.getElementById("state");
+const dropEl = document.getElementById("drop");
+const fileEl = document.getElementById("file");
+const pauseBtn = document.getElementById("pause");
+
+// 预设：列 = 频率格数（线性 0–20kHz），行 = 10 秒内的采样行数
+const PRESETS = {
+  fast: { cols: 100, hop: 0.10, rows: 100 },
+  high: { cols: 200, hop: 0.05, rows: 150 },
+  ultra: { cols: 300, hop: 0.05, rows: 200 },
+};
+let preset = PRESETS.high;
+let MESH = 260;         // 渲染网格（比数据密，几何因此没有折面）
+const PADDING = { left: 66, right: 96, top: 64, bottom: 74 };
+const params = { depth: 0.52, amp: 0.13, angle: 60 };
+
+let glRenderer = null;
+try { glRenderer = createGLRenderer(glCanvas); } catch (e) { console.warn("WebGL 不可用，退回 Canvas2D", e); }
+if (!glRenderer) glCanvas.style.display = "none";
+
+let audioCtx = null, source = null, startedAt = 0;
+let table = null;        // 渐进分析器（不是全量结果）
+let bgTimer = null;
+let paused = false, pausedAt = 0;
+let gridBuf = null;
+let smoothT = 0;
+
+// ---------- 音频 ----------
+function ensureCtx() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  return audioCtx;
+}
+
+function synthBuffer(ac, seconds = 40) {
+  const sr = ac.sampleRate;
+  const n = sr * seconds;
+  const buf = ac.createBuffer(1, n, sr);
+  const out = buf.getChannelData(0);
+  const notes = [55, 82.5, 110, 73.4];
+  for (let i = 0; i < n; i++) {
+    const t = i / sr;
+    const beat = (t * 1.7) % 1;
+    const bar = Math.floor(t / 1.7) % notes.length;
+    const env = Math.pow(1 - beat, 2.2);
+    let v = 0;
+    v += 0.34 * Math.sin(2 * Math.PI * notes[bar] * t) * (0.55 + 0.45 * env);
+    v += 0.16 * Math.sin(2 * Math.PI * notes[bar] * 2 * t) * env;
+    v += 0.10 * Math.sin(2 * Math.PI * (300 + 1800 * (0.5 + 0.5 * Math.sin(t * 0.7))) * t);
+    if (t % (1.7 / 4) < 0.05) v += 0.22 * (Math.random() * 2 - 1);
+    out[i] = Math.max(-1, Math.min(1, v)) * 0.9;
+  }
+  return buf;
+}
+
+async function loadBuffer(buffer, label) {
+  stopBackground();
+  stateEl.textContent = "分析首段…";
+
+  const mono = new Float32Array(buffer.length);
+  for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+    const d = buffer.getChannelData(ch);
+    for (let i = 0; i < mono.length; i++) mono[i] += d[i] / buffer.numberOfChannels;
+  }
+
+  table = createStreamAnalyzer(mono, buffer.sampleRate, {
+    cols: preset.cols,
+    hopSec: preset.hop,
+    axis: "linear",
+  });
+
+  // 先同步算出前 11 秒：足够铺满"现在 → +10s"的窗口，动画可以立刻开始
+  const t0 = performance.now();
+  table.ensureTo(Math.min(11, table.duration));
+  const firstMs = performance.now() - t0;
+
+  stateEl.textContent = `${label} · ${buffer.duration.toFixed(0)}s · 首段 ${firstMs.toFixed(0)}ms`;
+  startBackground();
+}
+
+/** 后台分块续算，每块 6ms，不阻塞交互 */
+function startBackground() {
+  const tick = () => {
+    if (!table || table.complete) { bgTimer = null; return; }
+    const done = table.stepBudget(6);
+    if (done) {
+      stateEl.textContent = `${stateEl.textContent.split(" · 分析")[0]} · 已全部就绪`;
+      bgTimer = null;
+      return;
+    }
+    const pct = Math.round((table.readySeconds / table.duration) * 100);
+    stateEl.textContent = `${stateEl.textContent.split(" · 分析")[0]} · 分析 ${pct}%`;
+    bgTimer = setTimeout(tick, 0);
+  };
+  bgTimer = setTimeout(tick, 0);
+}
+
+function stopBackground() {
+  if (bgTimer) { clearTimeout(bgTimer); bgTimer = null; }
+}
+
+function stop() {
+  if (source) { try { source.stop(); } catch {} source = null; }
+}
+
+function playBuffer(buffer) {
+  const ac = ensureCtx();
+  stop();
+  source = ac.createBufferSource();
+  source.buffer = buffer;
+  source.loop = false;
+  source.connect(ac.destination);
+  source.start();
+  startedAt = ac.currentTime;
+  smoothT = 0;
+}
+
+/** 正在听到的那一刻（扣掉输出延迟），并夹在样本时长内 */
+function nowSec() {
+  if (!audioCtx) return 0;
+  const latency = audioCtx.outputLatency || audioCtx.baseLatency || 0;
+  const raw = (paused ? pausedAt : audioCtx.currentTime) - startedAt - latency;
+  const end = table ? table.duration - 0.15 : Infinity;
+  return Math.max(0, Math.min(end, raw));
+}
+
+// ---------- 绘制 ----------
+function resize() {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  for (const c of [glCanvas, hud]) {
+    c.width = Math.floor(c.clientWidth * dpr);
+    c.height = Math.floor(c.clientHeight * dpr);
+  }
+  hudCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener("resize", resize);
+
+/** 画坐标与"现在"高亮线（几何与 WebGL 完全同一套公式） */
+function drawHud(grid) {
+  const w = hud.clientWidth, h = hud.clientHeight;
+  hudCtx.clearRect(0, 0, w, h);
+  if (!grid) return;
+
+  const { depth, amp, angle } = params;
+  const cosA = Math.cos((angle * Math.PI) / 180), sinA = Math.sin((angle * Math.PI) / 180);
+  const availW = w - PADDING.left - PADDING.right;
+  const availH = h - PADDING.top - PADDING.bottom;
+  const plotW = availW / (1 + depth * cosA);
+  const plotH = availH / (depth * sinA * 1.35 + amp);
+  const depthX = plotW * depth * cosA;
+  const depthY = plotH * depth * sinA * 1.35;
+  const originX = PADDING.left, originY = h - PADDING.bottom;
+
+  hudCtx.font = "11px ui-sans-serif, system-ui, sans-serif";
+  hudCtx.fillStyle = "rgba(150, 190, 220, 0.5)";
+  hudCtx.textAlign = "center";
+  for (const hz of [0, 2000, 4000, 6000, 8000, 10000, 12000, 16000, 20000]) {
+    const u = hz / 20000;   // 线性轴：等宽
+    hudCtx.fillText(hz >= 1000 ? `${hz / 1000}k` : String(hz), originX + plotW * u, originY + 16);
+  }
+  hudCtx.fillText("Hz", originX + plotW / 2, originY + 34);
+
+  hudCtx.textAlign = "left";
+  for (let i = 0; i <= 5; i++) {
+    const ty = i / 5;
+    const label = i === 0 ? "现在" : `+${(ty * 10).toFixed(0)}s`;
+    const x = originX + plotW + depthX * ty + 8;
+    const y = originY - depthY * ty + 4;
+    const tw = hudCtx.measureText(label).width;
+    hudCtx.fillStyle = "rgba(11, 22, 32, 0.75)";
+    hudCtx.fillRect(x - 3, y - 11, tw + 6, 14);
+    hudCtx.fillStyle = "rgba(150, 190, 220, 0.5)";
+    hudCtx.fillText(label, x, y);
+  }
+
+  // 现在（0s）的高亮频响线
+  const row = grid[0];
+  hudCtx.beginPath();
+  for (let c = 0; c < row.length; c++) {
+    const u = c / (row.length - 1);
+    const x = originX + plotW * u;
+    const y = originY - plotH * amp * row[c];
+    if (c === 0) hudCtx.moveTo(x, y);
+    else hudCtx.lineTo(x, y);
+  }
+  hudCtx.strokeStyle = "rgba(130, 244, 255, 0.95)";
+  hudCtx.lineWidth = 1.7;
+  hudCtx.stroke();
+}
+
+let frames = 0, fpsT = performance.now();
+
+function loop(now) {
+  if (table) {
+    const target = nowSec();
+    const jump = Math.abs(target - smoothT);
+    // 轻微低通：吸收音频时钟 2.7ms 的量化抖动；大幅变化（拖动）直接跟
+    smoothT = jump > 0.25 ? target : smoothT + (target - smoothT) * 0.5;
+    gridBuf = table.slice(smoothT, { rows: preset.rows, horizon: 10, out: gridBuf });
+
+    const w = hud.clientWidth, h = hud.clientHeight;
+    if (glRenderer) {
+      glRenderer.draw(gridBuf, {
+        width: glCanvas.width,
+        height: glCanvas.height,
+        depth: params.depth,
+        ampScale: params.amp,
+        angle: params.angle,
+        mesh: MESH,
+        padding: {
+          left: PADDING.left * (glCanvas.width / w),
+          right: PADDING.right * (glCanvas.width / w),
+          top: PADDING.top * (glCanvas.height / h),
+          bottom: PADDING.bottom * (glCanvas.height / h),
+        },
+        background: [11, 22, 32],
+      });
+      drawHud(gridBuf);
+    } else {
+      // 回退路径：Canvas2D 自己连背景、曲面、坐标一起画，
+      // 不能再调 drawHud，否则会把刚画的曲面清掉。
+      drawScene(hudCtx, {
+        width: w, height: h, grid: gridBuf,
+        depth: params.depth, ampScale: params.amp, strips: 140, axis: true,
+        padding: PADDING, background: "#0b1620",
+      });
+    }
+  }
+
+  frames++;
+  if (now - fpsT > 500) {
+    fpsEl.textContent = `${Math.round((frames * 1000) / (now - fpsT))} fps${glRenderer ? "" : " · Canvas2D"}`;
+    frames = 0;
+    fpsT = now;
+  }
+  requestAnimationFrame(loop);
+}
+
+// ---------- 交互 ----------
+document.getElementById("demo").onclick = async () => {
+  const ac = ensureCtx(); ac.resume();
+  const buf = synthBuffer(ac, 40);
+  currentBuffer = buf;
+  await loadBuffer(buf, "示例音源");
+  playBuffer(buf);
+};
+
+document.getElementById("pick").onclick = () => fileEl.click();
+fileEl.onchange = async () => {
+  const f = fileEl.files?.[0];
+  if (!f) return;
+  const ac = ensureCtx(); ac.resume();
+  stateEl.textContent = "解码…";
+  const buf = await ac.decodeAudioData(await f.arrayBuffer());
+  currentBuffer = buf;
+  await loadBuffer(buf, f.name);
+  playBuffer(buf);
+};
+
+pauseBtn.onclick = () => {
+  const ac = ensureCtx();
+  if (!paused) { paused = true; pausedAt = ac.currentTime; ac.suspend(); pauseBtn.textContent = "继续"; }
+  else { paused = false; ac.resume(); startedAt += ac.currentTime - pausedAt; pauseBtn.textContent = "暂停"; }
+};
+
+const bind = (id, key) => { const el = document.getElementById(id); if (el) el.oninput = () => { params[key] = Number(el.value); }; };
+bind("depth", "depth");
+bind("amp", "amp");
+bind("angle", "angle");
+
+// 切精度需要重算频谱表：先记住当前音频
+let currentBuffer = null;
+const resEl = document.getElementById("res");
+resEl.onchange = async () => {
+  preset = PRESETS[resEl.value] || PRESETS.high;
+  if (!currentBuffer) return;
+  const wasPlaying = Boolean(source) && !paused;
+  stop();
+  await loadBuffer(currentBuffer, stateEl.textContent.split(" · ")[0] || "音频");
+  if (wasPlaying) playBuffer(currentBuffer);
+};
+
+window.addEventListener("dragover", (e) => { e.preventDefault(); dropEl.classList.add("on"); });
+window.addEventListener("dragleave", () => dropEl.classList.remove("on"));
+window.addEventListener("drop", async (e) => {
+  e.preventDefault(); dropEl.classList.remove("on");
+  const f = e.dataTransfer?.files?.[0];
+  if (!f) return;
+  const ac = ensureCtx(); ac.resume();
+  stateEl.textContent = "解码…";
+  const buf = await ac.decodeAudioData(await f.arrayBuffer());
+  await loadBuffer(buf, f.name);
+  playBuffer(buf);
+});
+
+resize();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
