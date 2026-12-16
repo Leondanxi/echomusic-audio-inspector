@@ -8,14 +8,32 @@ import { getVue, h } from "./runtime.js";
 import { formatBytes } from "../util.js";
 import { VERDICT_LABEL, VERDICT_TONE } from "../screening.js";
 
-export function createSpectrumDialog({ ui, onExportImage, onExportCompare }) {
+export function createSpectrumDialog({ ui, actions, onExportImage, onExportCompare }) {
   const vue = getVue();
   const { defineComponent } = vue;
   const d = ui.spectrum;
 
+  /** 导出：优先用显式回调，其次走 actions（之前 deps 里没有回调，按钮是哑的） */
+  const exportImage = (result) => (onExportImage || actions?.exportImage)?.(result);
+  const exportCompare = (compare) => (onExportCompare || actions?.exportCompare)?.(compare);
+
+  /** 关闭/✕：分析中 → 强制打断退出；已完成 → 收起窗口 */
   const close = () => {
+    if (actions?.closeSpectrum) {
+      actions.closeSpectrum();
+      return;
+    }
+    if (d.loading) {
+      d.loading = false;
+      d.progress = "";
+      d.result = null;
+      d.minimized = false;
+    }
     d.open = false;
   };
+  const minimize = () => (actions?.minimizeSpectrum ? actions.minimizeSpectrum() : (d.minimized = true), (d.open = false));
+  const expand = () => (actions?.expandSpectrum ? actions.expandSpectrum() : (d.minimized = false), (d.open = true));
+  const reanalyze = () => actions?.reanalyzeSpectrum?.();
 
   const bar = (band) => {
     const db = Number.isFinite(band.db) ? band.db : -110;
@@ -80,10 +98,27 @@ export function createSpectrumDialog({ ui, onExportImage, onExportCompare }) {
     name: "EchoInspectorDialog",
     setup() {
       return () => {
-        if (!d.open) return null;
         const isCompare = d.mode === "compare";
         const result = d.result;
         const hasCompare = isCompare && d.compare?.ready;
+
+        // 最小化后只留一条浮动条：分析中可展开/取消，完成后可展开/重新分析
+        if (!d.open) {
+          if (!d.minimized) return null;
+          const label = d.targetLabel || "本地文件";
+          const status = d.loading ? d.progress || "分析中…" : hasCompare ? "对比完成" : "核验完成";
+          return h("div", { class: "eai-mini-pill" }, [
+            h("span", { class: "eai-mini-dot" + (d.loading ? " busy" : "") }),
+            h("span", { class: "eai-mini-text", title: label }, `${status} · ${label}`),
+            h("button", { class: "eai-btn tiny ghost", onClick: expand }, "展开"),
+            d.loading
+              ? h("button", { class: "eai-btn tiny ghost", onClick: () => actions?.cancelSpectrum?.() }, "取消")
+              : !isCompare
+                ? h("button", { class: "eai-btn tiny ghost", onClick: reanalyze }, "重新分析")
+                : null,
+            h("button", { class: "eai-btn tiny ghost", title: "关闭", onClick: close }, "✕"),
+          ]);
+        }
 
         return h("div", { class: "eai-overlay", onClick: (e) => e.target === e.currentTarget && close() }, [
           h("div", { class: "eai-dialog eai-spectrum" }, [
@@ -98,7 +133,12 @@ export function createSpectrumDialog({ ui, onExportImage, onExportCompare }) {
                     : result?.file?.label || result?.file?.path || "本地文件",
                 ),
               ]),
-              h("button", { class: "eai-btn ghost tiny", onClick: close }, "✕"),
+              h("div", { class: "eai-dialog-head-ops" }, [
+                d.loading || result || hasCompare
+                  ? h("button", { class: "eai-btn ghost tiny", title: "最小化（分析继续，结束后自动弹出）", onClick: minimize }, "最小化")
+                  : null,
+                h("button", { class: "eai-btn ghost tiny", title: "关闭", onClick: close }, "✕"),
+              ]),
             ]),
 
             h("div", { class: "eai-dialog-body" }, [
@@ -128,12 +168,17 @@ export function createSpectrumDialog({ ui, onExportImage, onExportCompare }) {
                 "结论基于频谱断崖与声明规格，「疑似」不等于证据，需结合来源判断。",
               ),
               h("div", { class: "eai-dialog-actions" }, [
+                !d.loading
+                  ? h("button", { class: "eai-btn ghost", title: "对当前播放的曲目重新分析", onClick: reanalyze }, "重新分析")
+                  : null,
                 hasCompare
-                  ? h("button", { class: "eai-btn ghost", onClick: () => onExportCompare?.(d.compare) }, "导出 CSV")
+                  ? h("button", { class: "eai-btn ghost", onClick: () => exportCompare(d.compare) }, "导出 CSV")
                   : result?.imageUrl
-                    ? h("button", { class: "eai-btn ghost", onClick: () => onExportImage?.(result) }, "导出图片")
+                    ? h("button", { class: "eai-btn ghost", onClick: () => exportImage(result) }, "导出图片")
                     : null,
-                h("button", { class: "eai-btn ghost", onClick: close }, "关闭"),
+                d.loading
+                  ? h("button", { class: "eai-btn ghost", onClick: close }, "取消")
+                  : h("button", { class: "eai-btn ghost", onClick: close }, "关闭"),
               ]),
             ]),
           ]),

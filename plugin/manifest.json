@@ -1,7 +1,7 @@
 {
   "id": "echo-audio-inspector",
   "name": "本地音乐",
-  "version": "2.0.5",
+  "version": "2.0.6",
   "description": "本地音乐库管理与播放（交给宿主播放器），并集成频谱核验：解码后自算 FFT，给出频谱图、分频段能量与实测带宽。",
   "author": "Leondanxi",
   "icon": "icon.svg",

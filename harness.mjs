@@ -523,6 +523,83 @@ const isFileUrl = (v) => String(v || "").startsWith("file://");
   dialogApp.unmount();
 }
 
+// ---- 分析取消 / 最小化 / 重新分析 ----
+{
+  const analyzer = rt.analyzer;
+  const origAnalyze = analyzer.analyze.bind(analyzer);
+  let calls = [];
+  let pending = [];
+  analyzer.analyze = (file, onProgress, options = {}) => {
+    calls.push({ file, signal: options.signal });
+    return new Promise((resolve, reject) => {
+      pending.push({ resolve, reject });
+      options.signal?.addEventListener("abort", () => {
+        const e = new Error("分析已取消");
+        e.code = "ABORTED";
+        reject(e);
+      });
+    });
+  };
+
+  const [t1, t2] = rt.library.tracks;
+
+  // A. 分析中关闭 → 立即打断退出
+  let p = rt.actions.inspectTrack(t1);
+  await new Promise((r) => setTimeout(r, 0));
+  check("分析中对话框打开且 loading", rt.ui.spectrum.open === true && rt.ui.spectrum.loading === true, "");
+  check("分析收到取消信号（未中止）", Boolean(calls[0]?.signal) && calls[0].signal.aborted === false, "");
+  rt.actions.closeSpectrum();
+  check("分析中关闭：立即退出 loading", rt.ui.spectrum.loading === false && rt.ui.spectrum.open === false, "");
+  check("关闭时信号已中止", calls[0].signal.aborted === true, "");
+  await p;
+  check("取消后不残留错误或结果", rt.ui.spectrum.error === "" && rt.ui.spectrum.result === null, "");
+
+  // B. 最小化后分析完成 → 自动重新弹出
+  calls = []; pending = [];
+  p = rt.actions.inspectTrack(t2);
+  await new Promise((r) => setTimeout(r, 0));
+  rt.actions.minimizeSpectrum();
+  check(
+    "最小化：隐藏窗口但不取消分析",
+    rt.ui.spectrum.open === false && rt.ui.spectrum.minimized === true && rt.ui.spectrum.loading === true && calls[0].signal.aborted === false,
+    "",
+  );
+  pending.at(-1).resolve({
+    file: { path: t2.path, label: t2.title },
+    imageUrl: "data:image/png;base64,AA",
+    bands: [],
+    summary: { bandwidth: 1000 },
+    screening: { verdict: "ok", note: "" },
+  });
+  await p;
+  check(
+    "分析完成后自动重新弹出",
+    rt.ui.spectrum.open === true && rt.ui.spectrum.minimized === false && rt.ui.spectrum.loading === false && Boolean(rt.ui.spectrum.result?.imageUrl),
+    `${rt.ui.spectrum.open}/${rt.ui.spectrum.minimized}/${rt.ui.spectrum.loading}`,
+  );
+
+  // C. 完成后最小化保留结果；重新分析以当前播放曲目为准
+  rt.actions.minimizeSpectrum();
+  check(
+    "完成后最小化保留结果",
+    rt.ui.spectrum.open === false && rt.ui.spectrum.minimized === true && Boolean(rt.ui.spectrum.result?.imageUrl),
+    "",
+  );
+  rt.actions.expandSpectrum();
+  check("展开后回到结果窗口", rt.ui.spectrum.open === true && rt.ui.spectrum.minimized === false && Boolean(rt.ui.spectrum.result?.imageUrl), "");
+
+  calls = [];
+  rt.ui.library.playingKey = t1.key; // 模拟切到下一首
+  p = rt.actions.reanalyzeSpectrum();
+  await new Promise((r) => setTimeout(r, 0));
+  check("重新分析以当前播放曲目为对象", calls.length === 1 && calls[0].file.path === t1.path, calls[0]?.file?.path || "");
+  rt.actions.cancelSpectrum();
+  await p;
+  check("取消回到干净状态", rt.ui.spectrum.open === false && rt.ui.spectrum.loading === false && rt.ui.spectrum.result === null, "");
+
+  analyzer.analyze = origAnalyze;
+}
+
 console.log("");
 if (failures.length) {
   console.log(`${failures.length} 项失败：${failures.join("、")}`);

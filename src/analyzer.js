@@ -79,9 +79,10 @@ export class Analyzer {
   }
 
   /** 内置解码：不经过 ffmpeg，也不落 PCM 中间文件 */
-  async streamBuiltin(file, onProgress) {
+  async streamBuiltin(file, onProgress, signal = null) {
     const size = await fileSize(this.ctx, file.path);
     return decodeBuiltin({
+      signal,
       ext: file.ext,
       size,
       expectedSeconds: Number(file.duration || 0),
@@ -101,7 +102,7 @@ export class Analyzer {
     });
   }
 
-  async decode(path, onProgress, expectedSeconds = 0, slot = 0) {
+  async decode(path, onProgress, expectedSeconds = 0, slot = 0, signal = null) {
     this.requireFfmpeg();
     const { privateAbs } = await privateTarget(this.ctx, {
       absolutePathOf: (dir, rel) => this.absoluteOf(dir, rel),
@@ -117,6 +118,7 @@ export class Analyzer {
       timeoutMs: this.decodeTimeoutMs,
       slot,
       onProgress,
+      signal,
     });
   }
 
@@ -126,13 +128,14 @@ export class Analyzer {
     return rel ? `${base}\\${String(rel).replace(/\//g, "\\")}` : base;
   }
 
-  async stream(pcm, onProgress) {
+  async stream(pcm, onProgress, signal = null) {
     return spectrogramOf({
       ctx: this.ctx,
       pcm,
       columns: this.columns,
       fftSize: FFT_SIZE,
       onProgress,
+      signal,
     });
   }
 
@@ -153,7 +156,13 @@ export class Analyzer {
     return m ? m[0].toLowerCase() : "";
   }
 
-  async measure(file, onProgress) {
+  async measure(file, onProgress, options = {}) {
+    const signal = options.signal || null;
+    if (signal?.aborted) {
+      const error = new Error("分析已取消");
+      error.code = "ABORTED";
+      throw error;
+    }
     const ext = this.extOf(file);
     const size = await fileSize(this.ctx, file.path);
     if (!size) throw new Error(`文件不可读：${file.label || file.path}`);
@@ -162,8 +171,13 @@ export class Analyzer {
     if (hit) return { ...hit, cacheHit: true };
 
     const spec = canDecodeBuiltin(ext)
-      ? await this.streamBuiltin({ ...file, ext }, onProgress)
-      : await this.stream(await this.decode(file.path, onProgress, 0), onProgress);
+      ? await this.streamBuiltin({ ...file, ext }, onProgress, signal)
+      : await this.stream(await this.decode(file.path, onProgress, 0, 0, signal), onProgress, signal);
+    if (signal?.aborted) {
+      const error = new Error("分析已取消");
+      error.code = "ABORTED";
+      throw error;
+    }
     const declared = await this.header(file.path);
     const entry = {
       spec,
@@ -179,11 +193,11 @@ export class Analyzer {
   }
 
   /** 单文件核验：返回数据 + 图 */
-  async analyze(file, onProgress) {
+  async analyze(file, onProgress, options = {}) {
     if (this.running) throw new Error("上一个分析还没结束");
     this.running = true;
     try {
-      const data = await this.measure(file, onProgress);
+      const data = await this.measure(file, onProgress, options);
       const label = file.label || "本地文件";
       const imageUrl = renderSpectrum(
         [
@@ -250,17 +264,23 @@ export class Analyzer {
         const builtin = missing.filter((m) => canDecodeBuiltin(m.ext));
         const viaFfmpeg = missing.filter((m) => !canDecodeBuiltin(m.ext));
         if (viaFfmpeg.length) this.requireFfmpeg();
+        const signal = options.signal || null;
         const pcms = await Promise.all(
-          viaFfmpeg.map((m, i) => this.decode(m.file.path, null, 0, i)),
+          viaFfmpeg.map((m, i) => this.decode(m.file.path, null, 0, i, signal)),
         );
         const builtinSpecs = await Promise.all(
-          builtin.map((m) => this.streamBuiltin(m.file, null)),
+          builtin.map((m) => this.streamBuiltin(m.file, null, signal)),
         );
         for (let i = 0; i < missing.length; i += 1) {
           onProgress?.(`分析 ${i + 1}/${missing.length}：${missing[i].file.label || ""}`);
+          if (options.signal?.aborted) {
+            const error = new Error("分析已取消");
+            error.code = "ABORTED";
+            throw error;
+          }
           const spec = canDecodeBuiltin(missing[i].ext)
             ? builtinSpecs[builtin.indexOf(missing[i])]
-            : await this.stream(pcms[viaFfmpeg.indexOf(missing[i])], null);
+            : await this.stream(pcms[viaFfmpeg.indexOf(missing[i])], null, options.signal || null);
           const declared = await this.header(missing[i].file.path);
           this.cachePut(`${missing[i].file.path}|${missing[i].size}`, {
             spec,

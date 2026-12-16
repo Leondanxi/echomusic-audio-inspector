@@ -4041,6 +4041,19 @@ function describeDeclared(declared) {
 // src/decode.js
 var BUILTIN_EXT = /* @__PURE__ */ new Set([".flac", ".wav", ".mp3"]);
 var CHUNK_BYTES = 1024 * 1024;
+function abortError() {
+  const error = new Error("分析已取消");
+  error.code = "ABORTED";
+  return error;
+}
+function checkAborted(signal) {
+  if (signal && signal.aborted) throw abortError();
+}
+async function breathe(signal) {
+  checkAborted(signal);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  checkAborted(signal);
+}
 function canDecodeBuiltin(ext) {
   return BUILTIN_EXT.has(String(ext || "").toLowerCase());
 }
@@ -4055,7 +4068,8 @@ function downmix(channelData) {
   for (let i = 0; i < n; i += 1) out[i] /= channelData.length;
   return out;
 }
-async function decodeWav({ readChunk, size, emit, ensure }) {
+async function decodeWav({ readChunk, size, emit, ensure, signal }) {
+  await breathe(signal);
   const head = await readChunk(0, Math.min(size, 64 * 1024));
   if (head.length < 44) throw new Error("WAV 文件过短");
   const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
@@ -4087,6 +4101,7 @@ async function decodeWav({ readChunk, size, emit, ensure }) {
   let cursor = dataOffset;
   const end = dataOffset + dataSize;
   while (cursor < end) {
+    await breathe(signal);
     const len = Math.min(CHUNK_BYTES, end - cursor);
     const buf = await readChunk(cursor, len);
     cursor += len;
@@ -4120,8 +4135,10 @@ async function decodeBuiltin({
   readChunk,
   expectedSeconds = 0,
   createAccumulator,
-  onProgress
+  onProgress,
+  signal = null
 }) {
+  checkAborted(signal);
   const e2 = String(ext || "").toLowerCase();
   const head = await readChunk(0, Math.min(size, 64 * 1024));
   const declared = parseAudioHeader(head);
@@ -4144,24 +4161,32 @@ async function decodeBuiltin({
     }
   };
   if (e2 === ".wav") {
-    await decodeWav({ readChunk, size, emit, ensure });
+    await decodeWav({ readChunk, size, emit, ensure, signal });
   } else {
     const decoder = e2 === ".flac" ? new FLACDecoder() : new MPEGDecoder();
-    await decoder.ready;
-    let offset = 0;
-    while (offset < size) {
-      const len = Math.min(CHUNK_BYTES, size - offset);
-      const bytes = await readChunk(offset, len);
-      if (!bytes || !bytes.length) break;
-      offset += bytes.length;
-      const out = await decoder.decode(new Uint8Array(bytes));
-      if (!out?.samplesDecoded) continue;
-      if (!accumulator) ensure(out.sampleRate, expectedSeconds);
-      const mono = downmix(out.channelData);
-      if (mono) emit(mono);
+    try {
+      await decoder.ready;
+      checkAborted(signal);
+      let offset = 0;
+      while (offset < size) {
+        await breathe(signal);
+        const len = Math.min(CHUNK_BYTES, size - offset);
+        const bytes = await readChunk(offset, len);
+        if (!bytes || !bytes.length) break;
+        offset += bytes.length;
+        const out = await decoder.decode(new Uint8Array(bytes));
+        checkAborted(signal);
+        if (!out?.samplesDecoded) continue;
+        if (!accumulator) ensure(out.sampleRate, expectedSeconds);
+        const mono = downmix(out.channelData);
+        if (mono) emit(mono);
+      }
+    } finally {
+      if (typeof decoder.free === "function") await Promise.resolve(decoder.free()).catch(() => {
+      });
     }
-    if (typeof decoder.free === "function") await decoder.free();
   }
+  checkAborted(signal);
   if (!accumulator || written === 0) throw new Error("没有解出任何音频样本");
   if (totalSeconds > 0 && written < totalSeconds * rate * 0.97) {
     const error = new Error(
@@ -4278,7 +4303,8 @@ async function decodeToPcm({
   maxSeconds,
   timeoutMs,
   slot = 0,
-  onProgress
+  onProgress,
+  signal = null
 }) {
   const rel = slot ? `pcm-analysis-${slot}.raw` : "pcm-analysis.raw";
   const abs = `${privateAbs}/${rel}`;
@@ -4314,56 +4340,92 @@ async function decodeToPcm({
     abs
   ];
   let launched = false;
+  let pid = 0;
   try {
     const res = await ctx.process.launch({ executable: ffmpegPath, args });
     launched = !(res && res.ok === false);
+    pid = Number(res?.pid || 0);
     if (!launched) console.warn("[echo-download] 启动 ffmpeg 失败", res?.error);
   } catch (error) {
     console.warn("[echo-download] 启动 ffmpeg 失败", error?.message || error);
   }
   if (!launched) throw new Error("解码失败：无法启动 ffmpeg");
+  const abortErr = () => {
+    const error = new Error("分析已取消");
+    error.code = "ABORTED";
+    return error;
+  };
+  const kill = () => {
+    try {
+      if (pid && ctx.process?.terminate) void Promise.resolve(ctx.process.terminate(pid)).catch(() => {
+      });
+    } catch {
+    }
+  };
+  const onAbort = () => kill();
+  if (signal) {
+    if (signal.aborted) {
+      kill();
+      throw abortErr();
+    }
+    signal.addEventListener?.("abort", onAbort);
+  }
   const expectedBytes = expectedSeconds > 0 ? Math.min(expectedSeconds, cap) * PCM_RATE * 2 : 0;
   const started = Date.now();
   let size = 0;
   let done = false;
   let stableSince = 0;
   let lastSize = -1;
-  while (Date.now() - started < timeoutMs) {
-    size = await fileSize(ctx, abs);
-    const text = await readText(ctx, progAbs, { maxBytes: 64 * 1024 });
-    const fresh = text && !text.includes(token);
-    if (fresh && /progress=end/.test(text)) {
-      done = true;
-      break;
-    }
-    if (fresh) {
-      const times = [...text.matchAll(/out_time_us=(\d+)/g)];
-      if (times.length) {
-        const seconds = Number(times[times.length - 1][1]) / 1e6;
-        if (expectedSeconds > 0) report(seconds / Math.min(expectedSeconds, cap) * 100);
-        else if (seconds > 0) report(0, `正在解码 ${seconds.toFixed(0)} 秒…`);
+  try {
+    while (Date.now() - started < timeoutMs) {
+      if (signal?.aborted) {
+        kill();
+        throw abortErr();
       }
-    } else if (size > 0) {
-      if (size === lastSize) {
-        if (!stableSince) stableSince = Date.now();
-        if (Date.now() - stableSince > STABLE_FALLBACK_MS) {
-          console.warn("[echo-download] 没有 progress 输出，按大小稳定判定解码结束");
-          done = true;
-          break;
+      size = await fileSize(ctx, abs);
+      const text = await readText(ctx, progAbs, { maxBytes: 64 * 1024 });
+      const fresh = text && !text.includes(token);
+      if (fresh && /progress=end/.test(text)) {
+        done = true;
+        break;
+      }
+      if (fresh) {
+        const times = [...text.matchAll(/out_time_us=(\d+)/g)];
+        if (times.length) {
+          const seconds = Number(times[times.length - 1][1]) / 1e6;
+          if (expectedSeconds > 0) report(seconds / Math.min(expectedSeconds, cap) * 100);
+          else if (seconds > 0) report(0, `正在解码 ${seconds.toFixed(0)} 秒…`);
         }
-      } else {
-        lastSize = size;
-        stableSince = 0;
+      } else if (size > 0) {
+        if (size === lastSize) {
+          if (!stableSince) stableSince = Date.now();
+          if (Date.now() - stableSince > STABLE_FALLBACK_MS) {
+            console.warn("[echo-download] 没有 progress 输出，按大小稳定判定解码结束");
+            done = true;
+            break;
+          }
+        } else {
+          lastSize = size;
+          stableSince = 0;
+        }
+        if (expectedBytes) report(size / expectedBytes * 100);
       }
-      if (expectedBytes) report(size / expectedBytes * 100);
+      await new Promise((r) => setTimeout(r, POLL_MS));
     }
-    await new Promise((r) => setTimeout(r, POLL_MS));
+  } finally {
+    signal?.removeEventListener?.("abort", onAbort);
   }
+  if (signal?.aborted) throw abortErr();
   if (!done) console.warn("[echo-download] 解码等待超时，按已有数据继续");
   if (!size || size < MIN_BYTES) throw new Error("解码结果为空，可能是音源无法读取");
   return { abs, size, sampleRate: PCM_RATE, samples: Math.floor(size / 2) };
 }
-async function spectrogramOf({ ctx, pcm, columns, fftSize, onProgress }) {
+async function spectrogramOf({ ctx, pcm, columns, fftSize, onProgress, signal = null }) {
+  const abortErr = () => {
+    const error = new Error("分析已取消");
+    error.code = "ABORTED";
+    return error;
+  };
   const accumulator = createSpectrogramAccumulator({
     columns,
     fftSize,
@@ -4375,6 +4437,7 @@ async function spectrogramOf({ ctx, pcm, columns, fftSize, onProgress }) {
   let offset = 0;
   let lastReport = 0;
   while (offset < pcm.size) {
+    if (signal?.aborted) throw abortErr();
     const length2 = Math.min(chunkBytes, pcm.size - offset);
     const res = await readBytes(ctx, pcm.abs, { offset, length: length2 });
     if (!res.ok) throw new Error(`读取 PCM 失败：${res.reason}`);
@@ -4390,6 +4453,7 @@ async function spectrogramOf({ ctx, pcm, columns, fftSize, onProgress }) {
       onProgress?.(`正在计算频谱 ${Math.min(99, pct)}%`);
     }
   }
+  if (signal?.aborted) throw abortErr();
   return accumulator.finish();
 }
 async function privateTarget(ctx, directories) {
@@ -4728,9 +4792,10 @@ var Analyzer = class {
     throw error;
   }
   /** 内置解码：不经过 ffmpeg，也不落 PCM 中间文件 */
-  async streamBuiltin(file, onProgress) {
+  async streamBuiltin(file, onProgress, signal = null) {
     const size = await fileSize(this.ctx, file.path);
     return decodeBuiltin({
+      signal,
       ext: file.ext,
       size,
       expectedSeconds: Number(file.duration || 0),
@@ -4748,7 +4813,7 @@ var Analyzer = class {
       })
     });
   }
-  async decode(path, onProgress, expectedSeconds = 0, slot = 0) {
+  async decode(path, onProgress, expectedSeconds = 0, slot = 0, signal = null) {
     this.requireFfmpeg();
     const { privateAbs } = await privateTarget(this.ctx, {
       absolutePathOf: (dir, rel) => this.absoluteOf(dir, rel)
@@ -4763,7 +4828,8 @@ var Analyzer = class {
       maxSeconds: this.maxSeconds,
       timeoutMs: this.decodeTimeoutMs,
       slot,
-      onProgress
+      onProgress,
+      signal
     });
   }
   absoluteOf(dir, rel) {
@@ -4771,13 +4837,14 @@ var Analyzer = class {
     if (!base) return "";
     return rel ? `${base}\\${String(rel).replace(/\//g, "\\")}` : base;
   }
-  async stream(pcm, onProgress) {
+  async stream(pcm, onProgress, signal = null) {
     return spectrogramOf({
       ctx: this.ctx,
       pcm,
       columns: this.columns,
       fftSize: FFT_SIZE,
-      onProgress
+      onProgress,
+      signal
     });
   }
   /** 读文件头拿声明规格 */
@@ -4795,14 +4862,25 @@ var Analyzer = class {
     const m = String(file?.path || "").match(/\.[^.\\/]+$/);
     return m ? m[0].toLowerCase() : "";
   }
-  async measure(file, onProgress) {
+  async measure(file, onProgress, options = {}) {
+    const signal = options.signal || null;
+    if (signal?.aborted) {
+      const error = new Error("分析已取消");
+      error.code = "ABORTED";
+      throw error;
+    }
     const ext = this.extOf(file);
     const size = await fileSize(this.ctx, file.path);
     if (!size) throw new Error(`文件不可读：${file.label || file.path}`);
     const key = `${file.path}|${size}`;
     const hit = this.cacheGet(key);
     if (hit) return { ...hit, cacheHit: true };
-    const spec = canDecodeBuiltin(ext) ? await this.streamBuiltin({ ...file, ext }, onProgress) : await this.stream(await this.decode(file.path, onProgress, 0), onProgress);
+    const spec = canDecodeBuiltin(ext) ? await this.streamBuiltin({ ...file, ext }, onProgress, signal) : await this.stream(await this.decode(file.path, onProgress, 0, 0, signal), onProgress, signal);
+    if (signal?.aborted) {
+      const error = new Error("分析已取消");
+      error.code = "ABORTED";
+      throw error;
+    }
     const declared = await this.header(file.path);
     const entry = {
       spec,
@@ -4817,11 +4895,11 @@ var Analyzer = class {
     return { ...entry, cacheHit: false };
   }
   /** 单文件核验：返回数据 + 图 */
-  async analyze(file, onProgress) {
+  async analyze(file, onProgress, options = {}) {
     if (this.running) throw new Error("上一个分析还没结束");
     this.running = true;
     try {
-      const data3 = await this.measure(file, onProgress);
+      const data3 = await this.measure(file, onProgress, options);
       const label = file.label || "本地文件";
       const imageUrl = renderSpectrum(
         [
@@ -4883,15 +4961,21 @@ var Analyzer = class {
         const builtin = missing.filter((m) => canDecodeBuiltin(m.ext));
         const viaFfmpeg = missing.filter((m) => !canDecodeBuiltin(m.ext));
         if (viaFfmpeg.length) this.requireFfmpeg();
+        const signal = options.signal || null;
         const pcms = await Promise.all(
-          viaFfmpeg.map((m, i) => this.decode(m.file.path, null, 0, i))
+          viaFfmpeg.map((m, i) => this.decode(m.file.path, null, 0, i, signal))
         );
         const builtinSpecs = await Promise.all(
-          builtin.map((m) => this.streamBuiltin(m.file, null))
+          builtin.map((m) => this.streamBuiltin(m.file, null, signal))
         );
         for (let i = 0; i < missing.length; i += 1) {
           onProgress?.(`分析 ${i + 1}/${missing.length}：${missing[i].file.label || ""}`);
-          const spec = canDecodeBuiltin(missing[i].ext) ? builtinSpecs[builtin.indexOf(missing[i])] : await this.stream(pcms[viaFfmpeg.indexOf(missing[i])], null);
+          if (options.signal?.aborted) {
+            const error = new Error("分析已取消");
+            error.code = "ABORTED";
+            throw error;
+          }
+          const spec = canDecodeBuiltin(missing[i].ext) ? builtinSpecs[builtin.indexOf(missing[i])] : await this.stream(pcms[viaFfmpeg.indexOf(missing[i])], null, options.signal || null);
           const declared = await this.header(missing[i].file.path);
           this.cachePut(`${missing[i].file.path}|${missing[i].size}`, {
             spec,
@@ -5577,13 +5661,28 @@ function createFfmpegDialog({ ctx, ui, actions }) {
 }
 
 // src/ui/SpectrumDialog.jsx
-function createSpectrumDialog({ ui, onExportImage, onExportCompare }) {
+function createSpectrumDialog({ ui, actions, onExportImage, onExportCompare }) {
   const vue = getVue();
   const { defineComponent } = vue;
   const d = ui.spectrum;
+  const exportImage = (result) => (onExportImage || actions?.exportImage)?.(result);
+  const exportCompare = (compare) => (onExportCompare || actions?.exportCompare)?.(compare);
   const close = () => {
+    if (actions?.closeSpectrum) {
+      actions.closeSpectrum();
+      return;
+    }
+    if (d.loading) {
+      d.loading = false;
+      d.progress = "";
+      d.result = null;
+      d.minimized = false;
+    }
     d.open = false;
   };
+  const minimize = () => (actions?.minimizeSpectrum ? actions.minimizeSpectrum() : d.minimized = true, d.open = false);
+  const expand = () => (actions?.expandSpectrum ? actions.expandSpectrum() : d.minimized = false, d.open = true);
+  const reanalyze = () => actions?.reanalyzeSpectrum?.();
   const bar = (band) => {
     const db = Number.isFinite(band.db) ? band.db : -110;
     const pct = Math.max(2, Math.min(100, (db + 110) / 110 * 100));
@@ -5639,10 +5738,21 @@ function createSpectrumDialog({ ui, onExportImage, onExportCompare }) {
     name: "EchoInspectorDialog",
     setup() {
       return () => {
-        if (!d.open) return null;
         const isCompare = d.mode === "compare";
         const result = d.result;
         const hasCompare = isCompare && d.compare?.ready;
+        if (!d.open) {
+          if (!d.minimized) return null;
+          const label = d.targetLabel || "本地文件";
+          const status = d.loading ? d.progress || "分析中…" : hasCompare ? "对比完成" : "核验完成";
+          return h("div", { class: "eai-mini-pill" }, [
+            h("span", { class: "eai-mini-dot" + (d.loading ? " busy" : "") }),
+            h("span", { class: "eai-mini-text", title: label }, `${status} · ${label}`),
+            h("button", { class: "eai-btn tiny ghost", onClick: expand }, "展开"),
+            d.loading ? h("button", { class: "eai-btn tiny ghost", onClick: () => actions?.cancelSpectrum?.() }, "取消") : !isCompare ? h("button", { class: "eai-btn tiny ghost", onClick: reanalyze }, "重新分析") : null,
+            h("button", { class: "eai-btn tiny ghost", title: "关闭", onClick: close }, "✕")
+          ]);
+        }
         return h("div", { class: "eai-overlay", onClick: (e2) => e2.target === e2.currentTarget && close() }, [
           h("div", { class: "eai-dialog eai-spectrum" }, [
             h("div", { class: "eai-dialog-head" }, [
@@ -5654,7 +5764,10 @@ function createSpectrumDialog({ ui, onExportImage, onExportCompare }) {
                   isCompare ? `${d.compare?.versions?.length || 0} 个文件` : result?.file?.label || result?.file?.path || "本地文件"
                 )
               ]),
-              h("button", { class: "eai-btn ghost tiny", onClick: close }, "✕")
+              h("div", { class: "eai-dialog-head-ops" }, [
+                d.loading || result || hasCompare ? h("button", { class: "eai-btn ghost tiny", title: "最小化（分析继续，结束后自动弹出）", onClick: minimize }, "最小化") : null,
+                h("button", { class: "eai-btn ghost tiny", title: "关闭", onClick: close }, "✕")
+              ])
             ]),
             h("div", { class: "eai-dialog-body" }, [
               d.loading ? h("div", { class: "eai-dialog-loading" }, [
@@ -5676,8 +5789,9 @@ function createSpectrumDialog({ ui, onExportImage, onExportCompare }) {
                 "结论基于频谱断崖与声明规格，「疑似」不等于证据，需结合来源判断。"
               ),
               h("div", { class: "eai-dialog-actions" }, [
-                hasCompare ? h("button", { class: "eai-btn ghost", onClick: () => onExportCompare?.(d.compare) }, "导出 CSV") : result?.imageUrl ? h("button", { class: "eai-btn ghost", onClick: () => onExportImage?.(result) }, "导出图片") : null,
-                h("button", { class: "eai-btn ghost", onClick: close }, "关闭")
+                !d.loading ? h("button", { class: "eai-btn ghost", title: "对当前播放的曲目重新分析", onClick: reanalyze }, "重新分析") : null,
+                hasCompare ? h("button", { class: "eai-btn ghost", onClick: () => exportCompare(d.compare) }, "导出 CSV") : result?.imageUrl ? h("button", { class: "eai-btn ghost", onClick: () => exportImage(result) }, "导出图片") : null,
+                d.loading ? h("button", { class: "eai-btn ghost", onClick: close }, "取消") : h("button", { class: "eai-btn ghost", onClick: close }, "关闭")
               ])
             ])
           ])
@@ -5739,6 +5853,12 @@ async function activate(ctx) {
     },
     spectrum: {
       open: false,
+      // 最小化：窗口藏起来，分析继续；分析结束自动重新弹出；已完成时最小化则保留结果
+      minimized: false,
+      // 正在/最近分析的对象名（最小化条上显示）
+      targetLabel: "",
+      // 上次分析的本地对象：没有播放曲目时「重新分析」沿用它
+      lastTarget: null,
       mode: "single",
       loading: false,
       progress: "",
@@ -5758,9 +5878,62 @@ async function activate(ctx) {
   const library = new Library(ctx);
   const player = new LocalPlayer(ctx, library);
   const sourceRegistered = player.registerSource();
-  const finishSpectrum = () => {
-    ui.spectrum.loading = false;
-    ui.spectrum.progress = "";
+  let runSeq = 0;
+  let activeRun = null;
+  const abortError2 = () => {
+    const error = new Error("分析已取消");
+    error.code = "ABORTED";
+    return error;
+  };
+  const isCurrentRun = (run) => Boolean(run) && run.id === runSeq && !run.ctrl.signal.aborted;
+  const launchSpectrum = async ({ mode: mode2, label, task, apply, extFallback = "" }) => {
+    const previous = activeRun;
+    activeRun = null;
+    try {
+      previous?.ctrl?.abort();
+    } catch {
+    }
+    const ctrl = new AbortController();
+    const run = { id: ++runSeq, ctrl };
+    activeRun = run;
+    ui.spectrum.open = true;
+    ui.spectrum.minimized = false;
+    ui.spectrum.mode = mode2;
+    ui.spectrum.loading = true;
+    ui.spectrum.error = "";
+    ui.spectrum.progress = "准备中…";
+    ui.spectrum.targetLabel = label || "";
+    if (mode2 === "compare") {
+      ui.spectrum.compare = { ready: false, imageUrl: "", versions: [], alignLoudness: true };
+    } else {
+      ui.spectrum.result = null;
+    }
+    try {
+      await ffmpeg.detect();
+      if (ctrl.signal.aborted) throw abortError2();
+      const value = await task(ctrl.signal);
+      if (!isCurrentRun(run)) return;
+      apply(value);
+    } catch (error) {
+      if (!isCurrentRun(run) || error?.code === "ABORTED") return;
+      if (error?.code === "FFMPEG_MISSING") {
+        ui.ffmpegPrompt.ext = error.ext || extFallback || "";
+        ui.ffmpegPrompt.open = true;
+        ui.spectrum.open = false;
+      } else {
+        ui.spectrum.error = error?.message || String(error);
+      }
+    } finally {
+      if (activeRun === run) activeRun = null;
+      if (isCurrentRun(run)) {
+        ui.spectrum.loading = false;
+        ui.spectrum.progress = "";
+        if (ui.spectrum.minimized) {
+          ui.spectrum.minimized = false;
+          ui.spectrum.open = true;
+        }
+      }
+    }
   };
   const absoluteOf = (dir, rel) => {
     const base = String(dir?.displayPath || "").replace(/[\\/]+$/, "");
@@ -5882,29 +6055,18 @@ async function activate(ctx) {
       }
     },
     async inspectTrack(track) {
-      ui.spectrum.open = true;
-      ui.spectrum.mode = "single";
-      ui.spectrum.loading = true;
-      ui.spectrum.result = null;
-      ui.spectrum.error = "";
-      ui.spectrum.progress = "准备中…";
-      try {
-        await ffmpeg.detect();
-        ui.spectrum.result = await analyzer.analyze(
-          { path: track.path, label: track.title || track.name },
-          progressTo(ui.spectrum)
-        );
-      } catch (error) {
-        if (error?.code === "FFMPEG_MISSING") {
-          ui.ffmpegPrompt.ext = track.ext || "";
-          ui.ffmpegPrompt.open = true;
-          ui.spectrum.open = false;
-        } else {
-          ui.spectrum.error = error?.message || String(error);
+      if (!track?.path) return;
+      const label = track.title || track.name || "本地文件";
+      ui.spectrum.lastTarget = { path: track.path, label, ext: track.ext || "" };
+      await launchSpectrum({
+        mode: "single",
+        label,
+        extFallback: track.ext || "",
+        task: (signal) => analyzer.analyze({ path: track.path, label }, progressTo(ui.spectrum), { signal }),
+        apply: (result) => {
+          ui.spectrum.result = result;
         }
-      } finally {
-        finishSpectrum();
-      }
+      });
     },
     // ---------- 核验（独立目录） ----------
     async pickFolderLegacy() {
@@ -5952,62 +6114,87 @@ async function activate(ctx) {
       const files = ui.inspector.selected;
       if (!files.length) return;
       const target = files[0];
-      ui.spectrum.open = true;
-      ui.spectrum.mode = "single";
-      ui.spectrum.loading = true;
-      ui.spectrum.result = null;
-      ui.spectrum.error = "";
-      ui.spectrum.progress = "准备中…";
-      try {
-        await ffmpeg.detect();
-        const result = await analyzer.analyze(
-          { path: target.path, label: target.name },
-          progressTo(ui.spectrum)
-        );
-        ui.spectrum.result = result;
-      } catch (error) {
-        if (error?.code === "FFMPEG_MISSING") {
-          ui.ffmpegPrompt.ext = target.ext || "";
-          ui.ffmpegPrompt.open = true;
-        } else {
-          ui.spectrum.error = error?.message || String(error);
+      const label = target.name || "本地文件";
+      ui.spectrum.lastTarget = { path: target.path, label, ext: target.ext || "" };
+      await launchSpectrum({
+        mode: "single",
+        label,
+        extFallback: target.ext || "",
+        task: (signal) => analyzer.analyze({ path: target.path, label }, progressTo(ui.spectrum), { signal }),
+        apply: (result) => {
+          ui.spectrum.result = result;
         }
-      } finally {
-        finishSpectrum();
-      }
+      });
     },
     async compareSelected() {
       const files = ui.inspector.selected;
       if (files.length < 2) return;
-      ui.spectrum.open = true;
-      ui.spectrum.mode = "compare";
-      ui.spectrum.loading = true;
-      ui.spectrum.error = "";
-      ui.spectrum.progress = "准备中…";
-      ui.spectrum.compare = { ready: false, imageUrl: "", versions: [], alignLoudness: true };
-      try {
-        await ffmpeg.detect();
-        const result = await analyzer.compare(
+      await launchSpectrum({
+        mode: "compare",
+        label: `${files.length} 个文件对比`,
+        extFallback: files.find((f) => f.ext && ![".flac", ".wav", ".mp3"].includes(String(f.ext).toLowerCase()))?.ext || "",
+        task: (signal) => analyzer.compare(
           files.map((f) => ({ path: f.path, label: f.name })),
-          progressTo(ui.spectrum)
-        );
-        ui.spectrum.compare = {
-          ready: true,
-          imageUrl: result.imageUrl,
-          versions: result.versions,
-          alignLoudness: result.alignLoudness
-        };
-      } catch (error) {
-        if (error?.code === "FFMPEG_MISSING") {
-          const withExt = files.find((f) => f.ext && ![".flac", ".wav", ".mp3"].includes(String(f.ext).toLowerCase()));
-          ui.ffmpegPrompt.ext = withExt?.ext || "";
-          ui.ffmpegPrompt.open = true;
-        } else {
-          ui.spectrum.error = error?.message || String(error);
+          progressTo(ui.spectrum),
+          { signal }
+        ),
+        apply: (result) => {
+          ui.spectrum.compare = {
+            ready: true,
+            imageUrl: result.imageUrl,
+            versions: result.versions,
+            alignLoudness: result.alignLoudness
+          };
         }
-      } finally {
-        finishSpectrum();
+      });
+    },
+    /** 关闭：分析中则打断并退出；已完成则只收起窗口 */
+    closeSpectrum() {
+      if (ui.spectrum.loading) return actions.cancelSpectrum();
+      ui.spectrum.minimized = false;
+      ui.spectrum.open = false;
+      return void 0;
+    },
+    /** 强制打断：立即丢弃在途结果并关闭（不等待分析线程跑完） */
+    cancelSpectrum() {
+      runSeq += 1;
+      const run = activeRun;
+      activeRun = null;
+      try {
+        run?.ctrl?.abort();
+      } catch {
       }
+      const s = ui.spectrum;
+      s.loading = false;
+      s.progress = "";
+      s.error = "";
+      s.minimized = false;
+      s.open = false;
+      s.result = null;
+      s.compare = { ready: false, imageUrl: "", versions: [], alignLoudness: true };
+    },
+    /** 最小化：隐藏窗口，分析继续；已完成时保留结果 */
+    minimizeSpectrum() {
+      const s = ui.spectrum;
+      if (!s.loading && !s.result && !s.compare?.ready) return;
+      s.minimized = true;
+      s.open = false;
+    },
+    expandSpectrum() {
+      ui.spectrum.minimized = false;
+      ui.spectrum.open = true;
+    },
+    /** 重新分析：以当前播放曲目为对象（上一首播完后下一首直接可核验） */
+    reanalyzeSpectrum() {
+      const playing = library.tracks.find((t2) => t2.key === ui.library.playingKey);
+      if (playing) return actions.inspectTrack(playing);
+      const last = ui.spectrum.lastTarget;
+      if (last?.path) {
+        ctx.toast?.info?.("当前没有正在播放的歌曲，重新分析上一次的对象");
+        return actions.inspectTrack({ path: last.path, label: last.label, ext: last.ext });
+      }
+      ctx.toast?.info?.("当前没有正在播放的歌曲");
+      return void 0;
     },
     exportImage(result) {
       try {

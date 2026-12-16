@@ -76,6 +76,12 @@ export async function activate(ctx) {
     },
     spectrum: {
       open: false,
+      // 最小化：窗口藏起来，分析继续；分析结束自动重新弹出；已完成时最小化则保留结果
+      minimized: false,
+      // 正在/最近分析的对象名（最小化条上显示）
+      targetLabel: "",
+      // 上次分析的本地对象：没有播放曲目时「重新分析」沿用它
+      lastTarget: null,
       mode: "single",
       loading: false,
       progress: "",
@@ -97,10 +103,73 @@ export async function activate(ctx) {
   const player = new LocalPlayer(ctx, library);
   const sourceRegistered = player.registerSource();
 
-  // 只清"进行中"，错误要留着给用户看
-  const finishSpectrum = () => {
-    ui.spectrum.loading = false;
-    ui.spectrum.progress = "";
+  // 分析运行管理：每次分析一个 run（带 AbortController）。
+  // 关闭/重新分析都要能立刻打断；run 序号用来丢弃过期结果。
+  let runSeq = 0;
+  let activeRun = null;
+
+  const abortError = () => {
+    const error = new Error("分析已取消");
+    error.code = "ABORTED";
+    return error;
+  };
+  const isCurrentRun = (run) => Boolean(run) && run.id === runSeq && !run.ctrl.signal.aborted;
+
+  /**
+   * 统一的核验启动：状态切换、取消信号、过期结果丢弃、最小化后自动回来。
+   */
+  const launchSpectrum = async ({ mode, label, task, apply, extFallback = "" }) => {
+    const previous = activeRun;
+    activeRun = null;
+    try {
+      previous?.ctrl?.abort();
+    } catch {
+      /* 忽略 */
+    }
+    const ctrl = new AbortController();
+    const run = { id: ++runSeq, ctrl };
+    activeRun = run;
+
+    ui.spectrum.open = true;
+    ui.spectrum.minimized = false;
+    ui.spectrum.mode = mode;
+    ui.spectrum.loading = true;
+    ui.spectrum.error = "";
+    ui.spectrum.progress = "准备中…";
+    ui.spectrum.targetLabel = label || "";
+    if (mode === "compare") {
+      ui.spectrum.compare = { ready: false, imageUrl: "", versions: [], alignLoudness: true };
+    } else {
+      ui.spectrum.result = null;
+    }
+
+    try {
+      await ffmpeg.detect(); // 内置解码不依赖它，只在需要时才由 analyzer 报错
+      if (ctrl.signal.aborted) throw abortError();
+      const value = await task(ctrl.signal);
+      if (!isCurrentRun(run)) return;
+      apply(value);
+    } catch (error) {
+      if (!isCurrentRun(run) || error?.code === "ABORTED") return;
+      if (error?.code === "FFMPEG_MISSING") {
+        ui.ffmpegPrompt.ext = error.ext || extFallback || "";
+        ui.ffmpegPrompt.open = true;
+        ui.spectrum.open = false;
+      } else {
+        ui.spectrum.error = error?.message || String(error);
+      }
+    } finally {
+      if (activeRun === run) activeRun = null;
+      if (isCurrentRun(run)) {
+        ui.spectrum.loading = false;
+        ui.spectrum.progress = "";
+        // 最小化只是把窗口藏起来：分析结束自动重新弹出结果
+        if (ui.spectrum.minimized) {
+          ui.spectrum.minimized = false;
+          ui.spectrum.open = true;
+        }
+      }
+    }
   };
 
   const absoluteOf = (dir, rel) => {
@@ -236,29 +305,18 @@ export async function activate(ctx) {
     },
 
     async inspectTrack(track) {
-      ui.spectrum.open = true;
-      ui.spectrum.mode = "single";
-      ui.spectrum.loading = true;
-      ui.spectrum.result = null;
-      ui.spectrum.error = "";
-      ui.spectrum.progress = "准备中…";
-      try {
-        await ffmpeg.detect(); // 内置解码不依赖它，只在需要时才由 analyzer 报错
-        ui.spectrum.result = await analyzer.analyze(
-          { path: track.path, label: track.title || track.name },
-          progressTo(ui.spectrum),
-        );
-      } catch (error) {
-        if (error?.code === "FFMPEG_MISSING") {
-          ui.ffmpegPrompt.ext = track.ext || "";
-          ui.ffmpegPrompt.open = true;
-          ui.spectrum.open = false;
-        } else {
-          ui.spectrum.error = error?.message || String(error);
-        }
-      } finally {
-        finishSpectrum();
-      }
+      if (!track?.path) return;
+      const label = track.title || track.name || "本地文件";
+      ui.spectrum.lastTarget = { path: track.path, label, ext: track.ext || "" };
+      await launchSpectrum({
+        mode: "single",
+        label,
+        extFallback: track.ext || "",
+        task: (signal) => analyzer.analyze({ path: track.path, label }, progressTo(ui.spectrum), { signal }),
+        apply: (result) => {
+          ui.spectrum.result = result;
+        },
+      });
     },
 
     // ---------- 核验（独立目录） ----------
@@ -310,63 +368,95 @@ export async function activate(ctx) {
       const files = ui.inspector.selected;
       if (!files.length) return;
       const target = files[0];
-      ui.spectrum.open = true;
-      ui.spectrum.mode = "single";
-      ui.spectrum.loading = true;
-      ui.spectrum.result = null;
-      ui.spectrum.error = "";
-      ui.spectrum.progress = "准备中…";
-      try {
-        await ffmpeg.detect(); // 内置解码不依赖它，只在需要时才由 analyzer 报错
-        const result = await analyzer.analyze(
-          { path: target.path, label: target.name },
-          progressTo(ui.spectrum),
-        );
-        ui.spectrum.result = result;
-      } catch (error) {
-        if (error?.code === "FFMPEG_MISSING") {
-          ui.ffmpegPrompt.ext = target.ext || "";
-          ui.ffmpegPrompt.open = true;
-        } else {
-          ui.spectrum.error = error?.message || String(error);
-        }
-      } finally {
-        finishSpectrum();
-      }
+      const label = target.name || "本地文件";
+      ui.spectrum.lastTarget = { path: target.path, label, ext: target.ext || "" };
+      await launchSpectrum({
+        mode: "single",
+        label,
+        extFallback: target.ext || "",
+        task: (signal) => analyzer.analyze({ path: target.path, label }, progressTo(ui.spectrum), { signal }),
+        apply: (result) => {
+          ui.spectrum.result = result;
+        },
+      });
     },
 
     async compareSelected() {
       const files = ui.inspector.selected;
       if (files.length < 2) return;
-      ui.spectrum.open = true;
-      ui.spectrum.mode = "compare";
-      ui.spectrum.loading = true;
-      ui.spectrum.error = "";
-      ui.spectrum.progress = "准备中…";
-      ui.spectrum.compare = { ready: false, imageUrl: "", versions: [], alignLoudness: true };
+      await launchSpectrum({
+        mode: "compare",
+        label: `${files.length} 个文件对比`,
+        extFallback: files.find((f) => f.ext && ![".flac", ".wav", ".mp3"].includes(String(f.ext).toLowerCase()))?.ext || "",
+        task: (signal) =>
+          analyzer.compare(
+            files.map((f) => ({ path: f.path, label: f.name })),
+            progressTo(ui.spectrum),
+            { signal },
+          ),
+        apply: (result) => {
+          ui.spectrum.compare = {
+            ready: true,
+            imageUrl: result.imageUrl,
+            versions: result.versions,
+            alignLoudness: result.alignLoudness,
+          };
+        },
+      });
+    },
+
+    /** 关闭：分析中则打断并退出；已完成则只收起窗口 */
+    closeSpectrum() {
+      if (ui.spectrum.loading) return actions.cancelSpectrum();
+      ui.spectrum.minimized = false;
+      ui.spectrum.open = false;
+      return undefined;
+    },
+
+    /** 强制打断：立即丢弃在途结果并关闭（不等待分析线程跑完） */
+    cancelSpectrum() {
+      runSeq += 1;
+      const run = activeRun;
+      activeRun = null;
       try {
-        await ffmpeg.detect(); // 内置解码不依赖它，只在需要时才由 analyzer 报错
-        const result = await analyzer.compare(
-          files.map((f) => ({ path: f.path, label: f.name })),
-          progressTo(ui.spectrum),
-        );
-        ui.spectrum.compare = {
-          ready: true,
-          imageUrl: result.imageUrl,
-          versions: result.versions,
-          alignLoudness: result.alignLoudness,
-        };
-      } catch (error) {
-        if (error?.code === "FFMPEG_MISSING") {
-          const withExt = files.find((f) => f.ext && ![".flac", ".wav", ".mp3"].includes(String(f.ext).toLowerCase()));
-          ui.ffmpegPrompt.ext = withExt?.ext || "";
-          ui.ffmpegPrompt.open = true;
-        } else {
-          ui.spectrum.error = error?.message || String(error);
-        }
-      } finally {
-        finishSpectrum();
+        run?.ctrl?.abort();
+      } catch {
+        /* 忽略 */
       }
+      const s = ui.spectrum;
+      s.loading = false;
+      s.progress = "";
+      s.error = "";
+      s.minimized = false;
+      s.open = false;
+      s.result = null;
+      s.compare = { ready: false, imageUrl: "", versions: [], alignLoudness: true };
+    },
+
+    /** 最小化：隐藏窗口，分析继续；已完成时保留结果 */
+    minimizeSpectrum() {
+      const s = ui.spectrum;
+      if (!s.loading && !s.result && !s.compare?.ready) return;
+      s.minimized = true;
+      s.open = false;
+    },
+
+    expandSpectrum() {
+      ui.spectrum.minimized = false;
+      ui.spectrum.open = true;
+    },
+
+    /** 重新分析：以当前播放曲目为对象（上一首播完后下一首直接可核验） */
+    reanalyzeSpectrum() {
+      const playing = library.tracks.find((t) => t.key === ui.library.playingKey);
+      if (playing) return actions.inspectTrack(playing);
+      const last = ui.spectrum.lastTarget;
+      if (last?.path) {
+        ctx.toast?.info?.("当前没有正在播放的歌曲，重新分析上一次的对象");
+        return actions.inspectTrack({ path: last.path, label: last.label, ext: last.ext });
+      }
+      ctx.toast?.info?.("当前没有正在播放的歌曲");
+      return undefined;
     },
 
     exportImage(result) {

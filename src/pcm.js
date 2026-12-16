@@ -53,6 +53,7 @@ export async function decodeToPcm({
   timeoutMs,
   slot = 0,
   onProgress,
+  signal = null,
 }) {
   const rel = slot ? `pcm-analysis-${slot}.raw` : "pcm-analysis.raw";
   const abs = `${privateAbs}/${rel}`;
@@ -91,14 +92,38 @@ export async function decodeToPcm({
   ];
 
   let launched = false;
+  let pid = 0;
   try {
     const res = await ctx.process.launch({ executable: ffmpegPath, args });
     launched = !(res && res.ok === false);
+    pid = Number(res?.pid || 0);
     if (!launched) console.warn("[echo-download] 启动 ffmpeg 失败", res?.error);
   } catch (error) {
     console.warn("[echo-download] 启动 ffmpeg 失败", error?.message || error);
   }
   if (!launched) throw new Error("解码失败：无法启动 ffmpeg");
+
+  const abortErr = () => {
+    const error = new Error("分析已取消");
+    error.code = "ABORTED";
+    return error;
+  };
+  const kill = () => {
+    try {
+      if (pid && ctx.process?.terminate) void Promise.resolve(ctx.process.terminate(pid)).catch(() => {});
+    } catch {
+      /* 进程可能已退出 */
+    }
+  };
+  // 取消时先杀掉 ffmpeg：拉在线流可能很久，不杀会一直挂在后台写文件
+  const onAbort = () => kill();
+  if (signal) {
+    if (signal.aborted) {
+      kill();
+      throw abortErr();
+    }
+    signal.addEventListener?.("abort", onAbort);
+  }
 
   const expectedBytes = expectedSeconds > 0 ? Math.min(expectedSeconds, cap) * PCM_RATE * 2 : 0;
   const started = Date.now();
@@ -107,7 +132,12 @@ export async function decodeToPcm({
   let stableSince = 0;
   let lastSize = -1;
 
+  try {
   while (Date.now() - started < timeoutMs) {
+    if (signal?.aborted) {
+      kill();
+      throw abortErr();
+    }
     size = await fileSize(ctx, abs);
     const text = await readText(ctx, progAbs, { maxBytes: 64 * 1024 });
     const fresh = text && !text.includes(token);
@@ -142,6 +172,10 @@ export async function decodeToPcm({
 
     await new Promise((r) => setTimeout(r, POLL_MS));
   }
+  } finally {
+    signal?.removeEventListener?.("abort", onAbort);
+  }
+  if (signal?.aborted) throw abortErr();
   if (!done) console.warn("[echo-download] 解码等待超时，按已有数据继续");
   if (!size || size < MIN_BYTES) throw new Error("解码结果为空，可能是音源无法读取");
 
@@ -149,7 +183,12 @@ export async function decodeToPcm({
 }
 
 /** 分块读 PCM，边读边算频谱；内存只占一个块 + 一个窗口 */
-export async function spectrogramOf({ ctx, pcm, columns, fftSize, onProgress }) {
+export async function spectrogramOf({ ctx, pcm, columns, fftSize, onProgress, signal = null }) {
+  const abortErr = () => {
+    const error = new Error("分析已取消");
+    error.code = "ABORTED";
+    return error;
+  };
   const accumulator = createSpectrogramAccumulator({
     columns,
     fftSize,
@@ -163,6 +202,7 @@ export async function spectrogramOf({ ctx, pcm, columns, fftSize, onProgress }) 
   let lastReport = 0;
 
   while (offset < pcm.size) {
+    if (signal?.aborted) throw abortErr();
     const length = Math.min(chunkBytes, pcm.size - offset);
     const res = await readBytes(ctx, pcm.abs, { offset, length });
     if (!res.ok) throw new Error(`读取 PCM 失败：${res.reason}`);
@@ -180,6 +220,7 @@ export async function spectrogramOf({ ctx, pcm, columns, fftSize, onProgress }) 
       onProgress?.(`正在计算频谱 ${Math.min(99, pct)}%`);
     }
   }
+  if (signal?.aborted) throw abortErr();
   return accumulator.finish();
 }
 

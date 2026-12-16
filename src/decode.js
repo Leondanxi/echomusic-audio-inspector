@@ -23,6 +23,27 @@ export const BUILTIN_EXT = new Set([".flac", ".wav", ".mp3"]);
  */
 const CHUNK_BYTES = 1024 * 1024;
 
+/** 取消：统一抛带 code 的错误，调用方据此静默退出而不是当失败提示 */
+function abortError() {
+  const error = new Error("分析已取消");
+  error.code = "ABORTED";
+  return error;
+}
+
+function checkAborted(signal) {
+  if (signal && signal.aborted) throw abortError();
+}
+
+/**
+ * 让出主线程再继续。
+ * 不加这个，长文件的解码 + 逐列 FFT 会长时间占住渲染进程，用户点关闭/取消根本没反应。
+ */
+async function breathe(signal) {
+  checkAborted(signal);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  checkAborted(signal);
+}
+
 export function canDecodeBuiltin(ext) {
   return BUILTIN_EXT.has(String(ext || "").toLowerCase());
 }
@@ -41,7 +62,8 @@ function downmix(channelData) {
 }
 
 /** WAV：读出 fmt/data，把 PCM 转 float */
-async function decodeWav({ readChunk, size, emit, ensure }) {
+async function decodeWav({ readChunk, size, emit, ensure, signal }) {
+  await breathe(signal);
   const head = await readChunk(0, Math.min(size, 64 * 1024));
   if (head.length < 44) throw new Error("WAV 文件过短");
   const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
@@ -76,6 +98,7 @@ async function decodeWav({ readChunk, size, emit, ensure }) {
   let cursor = dataOffset;
   const end = dataOffset + dataSize;
   while (cursor < end) {
+    await breathe(signal);
     const len = Math.min(CHUNK_BYTES, end - cursor);
     const buf = await readChunk(cursor, len);
     cursor += len;
@@ -116,7 +139,9 @@ export async function decodeBuiltin({
   expectedSeconds = 0,
   createAccumulator,
   onProgress,
+  signal = null,
 }) {
+  checkAborted(signal);
   const e = String(ext || "").toLowerCase();
   // 先探出真实时长：累加器要按总样本分配时间列，估错会让整首歌被压到一秒里
   const head = await readChunk(0, Math.min(size, 64 * 1024));
@@ -147,25 +172,33 @@ export async function decodeBuiltin({
   };
 
   if (e === ".wav") {
-    await decodeWav({ readChunk, size, emit, ensure });
+    await decodeWav({ readChunk, size, emit, ensure, signal });
   } else {
     const decoder = e === ".flac" ? new FLACDecoder() : new MPEGDecoder();
-    await decoder.ready;
-    let offset = 0;
-    while (offset < size) {
-      const len = Math.min(CHUNK_BYTES, size - offset);
-      const bytes = await readChunk(offset, len);
-      if (!bytes || !bytes.length) break; // 读不到就停，避免死循环
-      offset += bytes.length; // 用实际长度推进：宿主可能只给一部分
-      const out = await decoder.decode(new Uint8Array(bytes));
-      if (!out?.samplesDecoded) continue;
-      if (!accumulator) ensure(out.sampleRate, expectedSeconds);
-      const mono = downmix(out.channelData);
-      if (mono) emit(mono);
+    try {
+      await decoder.ready;
+      checkAborted(signal);
+      let offset = 0;
+      while (offset < size) {
+        await breathe(signal);
+        const len = Math.min(CHUNK_BYTES, size - offset);
+        const bytes = await readChunk(offset, len);
+        if (!bytes || !bytes.length) break; // 读不到就停，避免死循环
+        offset += bytes.length; // 用实际长度推进：宿主可能只给一部分
+        const out = await decoder.decode(new Uint8Array(bytes));
+        checkAborted(signal);
+        if (!out?.samplesDecoded) continue;
+        if (!accumulator) ensure(out.sampleRate, expectedSeconds);
+        const mono = downmix(out.channelData);
+        if (mono) emit(mono);
+      }
+    } finally {
+      // 取消时也必须释放 WASM 实例，否则下一次分析会占着内存
+      if (typeof decoder.free === "function") await Promise.resolve(decoder.free()).catch(() => {});
     }
-    if (typeof decoder.free === "function") await decoder.free();
   }
 
+  checkAborted(signal);
   if (!accumulator || written === 0) throw new Error("没有解出任何音频样本");
 
   // 自检：解出的时长明显短于声明，说明读取/解码被截断，宁可报错也不要出一张错图

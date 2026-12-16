@@ -4,7 +4,7 @@ EchoMusic 插件。把本地音乐变成一个能播放的曲库，并对它们�
 
 **播放交给宿主播放器**——队列、进度、歌词页、快捷键全部复用 EchoMusic 自己那一套，不是插件里另造一个播放器。
 
-![version](https://img.shields.io/badge/version-2.0.5-blue)
+![version](https://img.shields.io/badge/version-2.0.6-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platform](https://img.shields.io/badge/platform-Windows-lightgrey)
 
@@ -26,6 +26,7 @@ EchoMusic 插件。把本地音乐变成一个能播放的曲库，并对它们�
 - 列表支持搜索（标题/歌手/专辑，**支持拼音与首字母**：输入 `dayu` 能找到《大鱼》）
 - 排序：专辑曲序 / 标题 / 歌手 / 时长 / 体积
 - 列表自带常驻滚动条，可直接拖动定位
+- 核验对话框：分析中关闭/✕ 会立即打断；可最小化（分析继续，结束后自动重新弹出）；完成后可「重新分析」当前播放曲目
 - 点一首或「播放全部」→ 交给宿主播放器；播放在播放器里显示为「本地音乐」队列
 - 标签缺失时用「歌手 - 标题」文件名兜底
 
@@ -133,7 +134,7 @@ EchoMusic 插件。把本地音乐变成一个能播放的曲库，并对它们�
 
 ```bash
 npm install
-npm run verify     # 构建 + 55 项断言
+npm run verify     # 构建 + 70 项断言
 ```
 
 `build.mjs` 产出 `dist-plugin/`（手动安装用）与 `plugin/`（插件源在线安装直接读取）。
