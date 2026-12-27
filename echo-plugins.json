@@ -1,0 +1,22 @@
+{
+  "name": "Leondanxi 插件源",
+  "homepage": "https://github.com/Leondanxi/echomusic-download-manager",
+  "plugins": [
+    {
+      "id": "echo-audio-inspector",
+      "name": "本地音乐",
+      "description": "本地曲库：扫描目录、读标签、播放（交给宿主播放器）并直接核验音质——频谱图、分频段能量与实测带宽。",
+      "author": "Leondanxi",
+      "path": "plugin",
+      "repo": "https://github.com/Leondanxi/echomusic-audio-inspector",
+      "homepage": "https://github.com/Leondanxi/echomusic-audio-inspector",
+      "tags": [
+        "audio",
+        "spectrum",
+        "quality",
+        "flac",
+        "analysis"
+      ]
+    }
+  ]
+}
